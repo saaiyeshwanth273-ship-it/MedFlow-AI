@@ -1,0 +1,66 @@
+name: MedFlow AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend Lint, Typecheck, Tests, Security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+      - name: Format & Lint (ruff)
+        run: |
+          .venv/bin/python -m ruff format --config backend/pyproject.toml --check backend/app tests scripts
+          .venv/bin/python -m ruff check --config backend/pyproject.toml backend/app tests scripts
+      - name: Static Type Check (mypy strict on domain/)
+        working-directory: backend
+        run: ../.venv/bin/python -m mypy --config-file pyproject.toml app
+      - name: Unit, Property, Integration, Security & Golden E2E Tests + Coverage
+        working-directory: backend
+        run: ../.venv/bin/python -m pytest -c pyproject.toml --cov=app --cov-report=term-missing
+      - name: Static Security Scan (bandit)
+        run: .venv/bin/python -m bandit -r backend/app -ll
+      - name: Python Dependency Audit (pip-audit)
+        run: .venv/bin/python -m pip_audit -r backend/requirements.txt
+      - name: WCAG 2.2 AA Token Contrast Check
+        run: .venv/bin/python scripts/check_contrast.py
+      - name: Secret & Hygiene Scan
+        run: .venv/bin/python scripts/secret_scan.py
+
+  frontend:
+    name: Frontend Lint, Typecheck, Vitest + Axe + Coverage, Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: TypeScript Strict Check
+        run: npm run typecheck
+      - name: ESLint (typescript-eslint + jsx-a11y + zero inline styles)
+        run: npm run lint
+      - name: Vitest + Testing Library + Axe + Coverage
+        run: npm run test:coverage
+      - name: Production Build
+        run: npm run build
+      - name: npm Audit
+        run: npm audit --audit-level=moderate

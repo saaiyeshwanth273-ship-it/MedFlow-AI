@@ -1,0 +1,13 @@
+# Top-level dev, testing, type-checking, and security dependencies (verified via `pip index versions`).
+# Compile full transitive lockfile via:
+#   .venv/Scripts/uv pip compile backend/requirements-dev.in -c backend/requirements.txt -o backend/requirements-dev.txt
+uv==0.13.13
+ruff==0.17.6
+mypy==2.4.1
+pytest==9.2.0
+pytest-cov==7.1.0
+hypothesis==6.170.29
+httpx==0.29.0
+bandit==1.9.4
+pip-audit==2.10.1
+pandas-stubs==3.1.2.261202

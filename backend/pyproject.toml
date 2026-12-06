@@ -1,0 +1,60 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["app", "../tests", "../scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "S", "C4", "DTZ"]
+ignore = []
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "scripts", "tests"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI Depends/Query defaults are official immutable framework markers.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "S105", "S106"]
+"**/scripts/**" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+check_untyped_defs = true
+explicit_package_bases = true
+mypy_path = "backend:."
+
+[[tool.mypy.overrides]]
+module = "app.domain.*"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["argon2.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["../tests"]
+pythonpath = [".", ".."]
+addopts = "-q --strict-markers"
+markers = [
+    "unit: pure domain unit tests",
+    "property: Hypothesis property-based tests",
+    "integration: FastAPI integration and security tests",
+    "e2e: golden end-to-end scenario tests",
+]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+omit = ["*/__init__.py"]
+
+[tool.coverage.report]
+show_missing = true
+precision = 2
+fail_under = 80

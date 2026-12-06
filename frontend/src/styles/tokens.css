@@ -1,0 +1,72 @@
+:root {
+  /* Core surfaces & text (verified >= 4.5:1 via scripts/check_contrast.py) */
+  --color-bg-page: #f4f6f8;
+  --color-bg-surface: #ffffff;
+  --color-bg-subtle: #edf1f5;
+  --color-text-primary: #111827;
+  --color-text-secondary: #374151;
+  --color-text-inverse: #ffffff;
+
+  /* Navigation & interactive accents */
+  --color-nav-bg: #0f2942;
+  --color-brand: #0b5394;
+  --color-brand-hover: #073763;
+  --color-link: #0b5394;
+
+  /* Borders & focus indicators (verified >= 3.0:1) */
+  --color-border: #cbd5e1;
+  --color-border-strong: #64748b;
+  --color-focus-ring: #1d4ed8;
+
+  /* Semantic risk tiers (always paired with icon + text) */
+  --color-risk-critical-fg: #7f1d1d;
+  --color-risk-critical-bg: #fee2e2;
+  --color-risk-high-fg: #7c2d12;
+  --color-risk-high-bg: #ffedd5;
+  --color-risk-medium-fg: #713f12;
+  --color-risk-medium-bg: #fef9c3;
+  --color-risk-low-fg: #14532d;
+  --color-risk-low-bg: #dcfce7;
+  --color-risk-unknown-fg: #334155;
+  --color-risk-unknown-bg: #e2e8f0;
+
+  /* Status alerts */
+  --color-danger-fg: #7f1d1d;
+  --color-danger-bg: #fef2f2;
+  --color-success-fg: #14532d;
+  --color-success-bg: #f0fdf4;
+
+  /* Chart strokes & confidence band */
+  --color-chart-line: #0b5394;
+  --color-chart-stock: #047857;
+  --color-chart-band: #bfdbfe;
+  --color-chart-grid: #cbd5e1;
+
+  /* Spacing & typography */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --shadow-sm: 0 1px 3px rgba(15, 41, 66, 0.08);
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --transition-fast: 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --transition-fast: 0ms linear;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

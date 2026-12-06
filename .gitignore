@@ -1,0 +1,43 @@
+# Python environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Node & Frontend build/test outputs
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/test-results/
+frontend/playwright-report/
+node_modules/
+
+# Secrets, local env & databases
+.env
+.env.*
+!.env.example
+.local-privacy-denylist.txt
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.vscode/
+.idea/
