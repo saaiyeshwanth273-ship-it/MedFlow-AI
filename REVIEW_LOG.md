@@ -174,3 +174,22 @@ Every phase records exact commands executed, real tool output summaries, issues 
 - Added `tests/integration/test_openapi_doc_drift.py`, caught real path drift in `TRACEABILITY.md`, synchronized all 25 `/api/v1` endpoints across `TRACEABILITY.md` and `README.md`, and verified `1 passed`.
 - Frontend `vitest run --coverage`: **`14/14 passed`**, **`81.81%` statements / `83.68%` lines** (`96.03%` on `src/components/`), `vite build` `152 ms`.
 - Security scans: `bandit` (`0`), `pip-audit` (`0` CVEs), `npm audit` (`0` vulnerabilities).
+
+### 5. Real `git clone`, `tasks.py package`, & Privacy Verification
+- **Real `git clone` end-to-end verification** (cloned committed `HEAD` into an isolated temporary folder outside the workspace):
+  - `py -3 scripts/tasks.py setup` -> **EXIT=0**
+  - `py -3 scripts/tasks.py seed` -> **EXIT=0**
+  - `py -3 scripts/tasks.py build-frontend` -> **EXIT=0**
+  - `py -3 scripts/tasks.py lint` -> **EXIT=0**
+  - `py -3 scripts/tasks.py test` -> **EXIT=0** (`74/74` backend, `24/24` contrast, `14/14` frontend)
+  - `py -3 scripts/tasks.py e2e` -> **EXIT=0** (`1 passed`, `22.8 s`)
+  - `py -3 scripts/tasks.py security` -> **EXIT=0** (`bandit` 0, `pip-audit` 0, `npm audit` 0, `secret_scan.py` 0)
+  - Temporary clone directory deleted after verification.
+- **`git archive` Packaging & Privacy Audit** (`scripts/tasks.py package` + count-only privacy check):
+  - Archive entries packaged from `HEAD`: `189` tracked files; `.git` present in archive: `False`.
+  - `.local-privacy-denylist.txt` present in workspace root: `False` (user-created file not yet present at run time); additionally ran `scripts/secret_scan.py --check-artefacts` against extracted archive, lockfile headers, `.git/config`, and `git log --format=%an|%ae|%cn|%ce` with an ephemeral derived local-identity denylist (`4` terms, deleted immediately afterward):
+    - Archive file / secret / artefact / privacy hits: `0`
+    - Lockfile header privacy hits: `0`
+    - `.git/config` privacy hits: `0`
+    - Commits scanned: `2` (finalized to `3` after logging this entry); non-placeholder commits: `0`
+    - Git metadata findings: `0`
