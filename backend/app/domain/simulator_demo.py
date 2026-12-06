@@ -21,6 +21,33 @@ from app.domain.validation import validate_network_inputs
 
 _EARTH_RADIUS_KM = 6371.0
 
+_DEMO_BATCH_SPECS: tuple[tuple[int, int, str, int, int], ...] = (
+    (1, 1, "DEMO-A-X-01", 5, 90),
+    (2, 1, "DEMO-B-X-01", 60, 35),
+    (2, 1, "DEMO-B-X-02", 40, 150),
+    (3, 1, "DEMO-C-X-01", 20, 110),
+    (1, 2, "DEMO-A-Y-01", 50, 38),
+    (1, 2, "DEMO-A-Y-02", 30, 140),
+    (2, 2, "DEMO-B-Y-01", 10, 95),
+    (3, 2, "DEMO-C-Y-01", 15, 100),
+    (1, 3, "DEMO-A-Z-01", 20, 105),
+    (2, 3, "DEMO-B-Z-01", 15, 90),
+    (3, 3, "DEMO-C-Z-01", 75, 36),
+    (3, 3, "DEMO-C-Z-02", 45, 155),
+)
+
+_DEMO_DAILY_RATES: dict[tuple[int, int], float] = {
+    (1, 1): 1.25,
+    (2, 1): 1.00,
+    (3, 1): 1.00,
+    (1, 2): 0.90,
+    (2, 2): 2.00,
+    (3, 2): 1.20,
+    (1, 3): 1.10,
+    (2, 3): 2.50,
+    (3, 3): 1.10,
+}
+
 
 @dataclass(frozen=True)
 class SimulatedScenarioData:
@@ -70,37 +97,8 @@ def build_distance_matrix(
     }
 
 
-def generate_demo_scenario(
-    *,
-    as_of_date: date,
-    seed: int = 42,
-    config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
-) -> SimulatedScenarioData:
-    """Reproduce the exact A/B/C x X/Y/Z problem statement with calibrated consumption."""
-    rng = np.random.default_rng(seed)
-    facilities = [
-        FacilityInput(i + 1, c, n, ft, lat, lon, st, cc, vc)
-        for i, (c, n, ft, lat, lon, st, cc, vc) in enumerate(DEMO_FACILITY_SPECS)
-    ]
-    medicines = [
-        MedicineInput(i + 1, c, n, u, pk, mq, sl, cc, uc, cr)
-        for i, (c, n, u, pk, mq, sl, cc, uc, cr) in enumerate(DEMO_MEDICINE_SPECS)
-    ]
-    batch_specs: tuple[tuple[int, int, str, int, int], ...] = (
-        (1, 1, "DEMO-A-X-01", 5, 90),
-        (2, 1, "DEMO-B-X-01", 60, 35),
-        (2, 1, "DEMO-B-X-02", 40, 150),
-        (3, 1, "DEMO-C-X-01", 20, 110),
-        (1, 2, "DEMO-A-Y-01", 50, 38),
-        (1, 2, "DEMO-A-Y-02", 30, 140),
-        (2, 2, "DEMO-B-Y-01", 10, 95),
-        (3, 2, "DEMO-C-Y-01", 15, 100),
-        (1, 3, "DEMO-A-Z-01", 20, 105),
-        (2, 3, "DEMO-B-Z-01", 15, 90),
-        (3, 3, "DEMO-C-Z-01", 75, 36),
-        (3, 3, "DEMO-C-Z-02", 45, 155),
-    )
-    batches = [
+def _build_demo_batches(as_of_date: date) -> list[BatchInput]:
+    return [
         BatchInput(
             id=idx + 1,
             batch_code=code,
@@ -111,45 +109,47 @@ def generate_demo_scenario(
             expiry_date=as_of_date + timedelta(days=exp_d),
             received_date=as_of_date - timedelta(days=30),
         )
-        for idx, (fid, mid, code, qty, exp_d) in enumerate(batch_specs)
+        for idx, (fid, mid, code, qty, exp_d) in enumerate(_DEMO_BATCH_SPECS)
     ]
 
-    rates: dict[tuple[int, int], float] = {
-        (1, 1): 1.25,
-        (2, 1): 1.00,
-        (3, 1): 1.00,
-        (1, 2): 0.90,
-        (2, 2): 2.00,
-        (3, 2): 1.20,
-        (1, 3): 1.10,
-        (2, 3): 2.50,
-        (3, 3): 1.10,
-    }
+
+def _generate_demo_consumption_and_leads(
+    as_of_date: date, rng: np.random.Generator, lookback: int
+) -> tuple[dict[tuple[int, int], list[ConsumptionPoint]], dict[tuple[int, int], LeadTimeInput]]:
     consumption: dict[tuple[int, int], list[ConsumptionPoint]] = {}
     lead_times: dict[tuple[int, int], LeadTimeInput] = {}
+    for (fid, mid), base in _DEMO_DAILY_RATES.items():
+        pts: list[ConsumptionPoint] = []
+        for d_idx in range(lookback):
+            day = as_of_date - timedelta(days=lookback - 1 - d_idx)
+            seasonal = 1.0 + 0.08 * math.sin(2.0 * math.pi * day.weekday() / 7.0)
+            noisy = base * seasonal + float(rng.normal(0.0, base * 0.14))
+            pts.append(ConsumptionPoint(day, max(0.15, round(noisy, 2))))
+        consumption[(fid, mid)] = pts
+        lead_times[(fid, mid)] = LeadTimeInput(fid, mid, 10.0, 2.6, 0, None)
+    return consumption, lead_times
 
-    for fid in (1, 2, 3):
-        for mid in (1, 2, 3):
-            base = rates[(fid, mid)]
-            pts = [
-                ConsumptionPoint(
-                    consumption_date=(
-                        day := as_of_date - timedelta(days=config.history_lookback_days - 1 - d_idx)
-                    ),
-                    quantity_consumed=max(
-                        0.2,
-                        round(
-                            base * (1.0 + 0.05 * math.sin(2.0 * math.pi * day.weekday() / 7.0))
-                            + float(rng.normal(0.0, base * 0.06)),
-                            2,
-                        ),
-                    ),
-                )
-                for d_idx in range(config.history_lookback_days)
-            ]
-            consumption[(fid, mid)] = pts
-            lead_times[(fid, mid)] = LeadTimeInput(fid, mid, 10.0, 1.5, 0, None)
 
+def generate_demo_scenario(
+    *,
+    as_of_date: date,
+    seed: int = 42,
+    config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
+) -> SimulatedScenarioData:
+    """Reproduce the exact A/B/C x X/Y/Z problem statement with realistic seeded variance."""
+    rng = np.random.default_rng(seed)
+    facilities = [
+        FacilityInput(i + 1, c, n, ft, lat, lon, st, cc, vc)
+        for i, (c, n, ft, lat, lon, st, cc, vc) in enumerate(DEMO_FACILITY_SPECS)
+    ]
+    medicines = [
+        MedicineInput(i + 1, c, n, u, pk, mq, sl, cc, uc, cr)
+        for i, (c, n, u, pk, mq, sl, cc, uc, cr) in enumerate(DEMO_MEDICINE_SPECS)
+    ]
+    batches = _build_demo_batches(as_of_date)
+    consumption, lead_times = _generate_demo_consumption_and_leads(
+        as_of_date, rng, config.history_lookback_days
+    )
     distances = build_distance_matrix(facilities, config)
     validate_network_inputs(
         facilities=facilities,
@@ -160,13 +160,5 @@ def generate_demo_scenario(
         as_of_date=as_of_date,
     )
     return SimulatedScenarioData(
-        scenario_key="demo",
-        as_of_date=as_of_date,
-        seed_value=seed,
-        facilities=facilities,
-        medicines=medicines,
-        batches=batches,
-        consumption_by_pair=consumption,
-        lead_times=lead_times,
-        distances=distances,
+        "demo", as_of_date, seed, facilities, medicines, batches, consumption, lead_times, distances
     )

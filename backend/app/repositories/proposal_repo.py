@@ -76,30 +76,28 @@ class ProposalRepository:
         medicine_id: int | None = None,
     ) -> tuple[list[TransferProposal], int]:
         """Paginated list of transfer proposals ordered newest-first."""
-        stmt = select(TransferProposal).where(TransferProposal.scenario_key == scenario_key)
-        count_stmt = (
-            select(func.count())
-            .select_from(TransferProposal)
-            .where(TransferProposal.scenario_key == scenario_key)
-        )
+        filters: list[Any] = [TransferProposal.scenario_key == scenario_key]
         if status:
-            stmt = stmt.where(TransferProposal.status == status)
-            count_stmt = count_stmt.where(TransferProposal.status == status)
+            filters.append(TransferProposal.status == status)
         if facility_id is not None:
-            cond = or_(
-                TransferProposal.from_facility_id == facility_id,
-                TransferProposal.to_facility_id == facility_id,
+            filters.append(
+                or_(
+                    TransferProposal.from_facility_id == facility_id,
+                    TransferProposal.to_facility_id == facility_id,
+                )
             )
-            stmt = stmt.where(cond)
-            count_stmt = count_stmt.where(cond)
         if medicine_id is not None:
-            stmt = stmt.where(TransferProposal.medicine_id == medicine_id)
-            count_stmt = count_stmt.where(TransferProposal.medicine_id == medicine_id)
-
-        total = int(self._db.execute(count_stmt).scalar_one())
+            filters.append(TransferProposal.medicine_id == medicine_id)
+        total = int(
+            self._db.execute(
+                select(func.count()).select_from(TransferProposal).where(*filters)
+            ).scalar_one()
+        )
         rows = (
             self._db.execute(
-                stmt.order_by(desc(TransferProposal.id))
+                select(TransferProposal)
+                .where(*filters)
+                .order_by(desc(TransferProposal.id))
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )

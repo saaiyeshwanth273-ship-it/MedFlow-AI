@@ -1,7 +1,7 @@
 # Python environments & caches
-.venv/
-venv/
-env/
+/.venv/
+/venv/
+/env/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -15,24 +15,35 @@ coverage.xml
 htmlcov/
 
 # Node & Frontend build/test outputs
-frontend/node_modules/
-frontend/dist/
-frontend/coverage/
-frontend/test-results/
-frontend/playwright-report/
+/frontend/node_modules/
+/frontend/dist/
+/frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
+/frontend/blob-report/
+/frontend/playwright/.cache/
 node_modules/
+.vite/
+*.tsbuildinfo
+ms-playwright/
+.playwright-browsers/
+
+# Packaging output
+/dist-package/
+/*.zip
+/*.tar.gz
 
 # Secrets, local env & databases
-.env
-.env.*
+/.env
+/.env.*
 !.env.example
-.local-privacy-denylist.txt
+/.local-privacy-denylist.txt
 *.db
 *.db-wal
 *.db-shm
 *.sqlite
 *.sqlite3
-data/
+/data/
 
 # OS & editor noise
 .DS_Store

@@ -26,6 +26,13 @@ a {
   outline-offset: 2px;
 }
 
+.app-header :focus-visible,
+.primary-nav :focus-visible,
+.skip-link:focus-visible {
+  outline: 3px solid var(--color-focus-ring-inverse);
+  outline-offset: 2px;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -180,5 +187,21 @@ h3 {
   }
   h1 {
     font-size: 1.35rem;
+  }
+}
+
+@media (forced-colors: active) {
+  :focus-visible,
+  .app-header :focus-visible,
+  .primary-nav :focus-visible,
+  .skip-link:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+  .btn,
+  .nav-link,
+  .risk-badge,
+  .dialog-panel {
+    border: 1px solid ButtonText;
   }
 }

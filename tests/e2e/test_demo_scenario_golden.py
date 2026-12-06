@@ -188,46 +188,63 @@ def test_demo_scenario_abc_golden_slice(tmp_path: Path) -> None:
         seed=meta.seed_value,
     )
 
-    fac_a, fac_b = fac_by_code["FAC-A"], fac_by_code["FAC-B"]
-    med_x = med_by_code["MED-X"]
+    fac_a, fac_b, fac_c = fac_by_code["FAC-A"], fac_by_code["FAC-B"], fac_by_code["FAC-C"]
+    med_x, med_y, med_z = med_by_code["MED-X"], med_by_code["MED-Y"], med_by_code["MED-Z"]
 
-    # 1. Facility A runs out of Medicine X in ~4 days (CRITICAL)
+    # 1. All three canonical deficit pairs are CRITICAL with realistic high stockout risk
     risk_a_x = snapshot.stockout_risks[(fac_a.id, med_x.id)]
     assert risk_a_x.risk_level == RiskLevel.CRITICAL
     assert risk_a_x.days_to_stockout_p50 is not None
     assert 3.0 <= risk_a_x.days_to_stockout_p50 <= 5.0
     assert risk_a_x.stockout_probability is not None and risk_a_x.stockout_probability >= 0.85
 
-    # 2. Facility B has surplus X and part of B's X would expire before consumption
-    b_x_expiry = [
-        e
-        for e in snapshot.expiry_results
-        if e.facility_id == fac_b.id and e.medicine_id == med_x.id
-    ]
-    assert any(
-        e.units_at_risk > 0 and e.recommended_action == ExpiryAction.REDISTRIBUTE
-        for e in b_x_expiry
-    )
+    risk_b_y = snapshot.stockout_risks[(fac_b.id, med_y.id)]
+    assert risk_b_y.risk_level == RiskLevel.CRITICAL
+    assert risk_b_y.stockout_probability is not None and risk_b_y.stockout_probability >= 0.85
 
-    # 3. Optimizer proposes a constrained transfer of Medicine X from Facility B to Facility A
-    b_to_a_x = [
-        t
-        for t in snapshot.transfer_candidates
-        if t.from_facility_id == fac_b.id
-        and t.to_facility_id == fac_a.id
-        and t.medicine_id == med_x.id
-    ]
-    assert len(b_to_a_x) == 1
-    transfer = b_to_a_x[0]
-    assert transfer.quantity > 0
-    assert transfer.expiry_units_rescued > 0
-    assert transfer.stockout_prob_after < transfer.stockout_prob_before
-    assert transfer.risk_after in (RiskLevel.LOW, RiskLevel.MEDIUM)
-    assert transfer.remaining_shelf_life_on_arrival_days >= 14
+    risk_b_z = snapshot.stockout_risks[(fac_b.id, med_z.id)]
+    assert risk_b_z.risk_level == RiskLevel.CRITICAL
+    assert risk_b_z.stockout_probability is not None and risk_b_z.stockout_probability >= 0.85
 
-    # 4. Explanation is grounded in structured evidence with before/after risk figures
-    ev = transfer.evidence
-    assert str(transfer.quantity) in ev.narrative
-    assert fac_a.name in ev.narrative and fac_b.name in ev.narrative
-    assert re.search(r"\d+\.\d+%", ev.narrative)
-    assert ev.wastage_cost_saved > 0
+    # 2. All three surplus donor pairs (B/X, A/Y, C/Z) flag expiry risk with REDISTRIBUTE action
+    for donor, med in [(fac_b, med_x), (fac_a, med_y), (fac_c, med_z)]:
+        donor_expiry = [
+            e
+            for e in snapshot.expiry_results
+            if e.facility_id == donor.id and e.medicine_id == med.id
+        ]
+        assert any(
+            e.units_at_risk > 0 and e.recommended_action == ExpiryAction.REDISTRIBUTE
+            for e in donor_expiry
+        ), f"Expected expiry REDISTRIBUTE action for {donor.code}/{med.code}"
+
+    # 3. Optimizer proposes constrained transfers for Medicine X (B->A), Y (A->B), and Z (C->B)
+    expected_routes = [
+        (fac_b, fac_a, med_x),
+        (fac_a, fac_b, med_y),
+        (fac_c, fac_b, med_z),
+    ]
+    for donor, receiver, med in expected_routes:
+        matches = [
+            t
+            for t in snapshot.transfer_candidates
+            if t.from_facility_id == donor.id
+            and t.to_facility_id == receiver.id
+            and t.medicine_id == med.id
+        ]
+        assert len(matches) == 1, f"Expected transfer {donor.code}->{receiver.code} for {med.code}"
+        transfer = matches[0]
+        assert transfer.quantity > 0
+        assert transfer.expiry_units_rescued > 0
+        assert transfer.stockout_prob_after < transfer.stockout_prob_before
+        assert transfer.risk_after in (RiskLevel.LOW, RiskLevel.MEDIUM)
+        assert transfer.remaining_shelf_life_on_arrival_days >= 14
+
+        # 4. Explanation is grounded in structured evidence without deterministic 100%/0% claims
+        ev = transfer.evidence
+        assert str(transfer.quantity) in ev.narrative
+        assert receiver.name in ev.narrative and donor.name in ev.narrative
+        assert re.search(r"(<1%|>99%|\d+\.\d+%)", ev.narrative)
+        assert "100.0%" not in ev.narrative
+        assert "0.0%" not in ev.narrative
+        assert ev.wastage_cost_saved > 0

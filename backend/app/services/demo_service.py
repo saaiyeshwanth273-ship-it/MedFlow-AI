@@ -8,8 +8,9 @@ from app.core.config import Settings
 from app.db.models import User
 from app.domain.simulator import generate_demo_scenario
 from app.repositories.proposal_repo import ProposalRepository
+from app.schemas.analytics import StockoutRiskResponse
 from app.schemas.audit import DemoScenarioResponse, DemoScenarioStockRow
-from app.services.analytics_service import AnalyticsService
+from app.services.analytics_service import AnalyticsService, CachedAnalysis
 from app.services.audit_service import record_audit_event
 from app.services.serializers import (
     expiry_to_schema,
@@ -21,23 +22,18 @@ from app.services.serializers import (
 )
 
 
-def get_demo_scenario_view(db: Session, analytics: AnalyticsService) -> DemoScenarioResponse:
-    """Return full live analysis of the canonical A/B/C x X/Y/Z scenario."""
-    analysis = analytics.get_analysis(db, "demo")
-    loaded = analysis.loaded
-    snap = analysis.snapshot
-    fac_map = {f.id: f for f in loaded.facilities}
-    med_map = {m.id: m for m in loaded.medicines}
-
+def _build_demo_matrix(
+    analysis: CachedAnalysis,
+) -> tuple[list[DemoScenarioStockRow], list[StockoutRiskResponse]]:
+    loaded, snap = analysis.loaded, analysis.snapshot
     matrix: list[DemoScenarioStockRow] = []
-    stockout_items = []
+    stockout_items: list[StockoutRiskResponse] = []
     for fac in sorted(loaded.facilities, key=lambda f: f.code):
         for med in sorted(loaded.medicines, key=lambda m: m.code):
             pair = (fac.id, med.id)
             if pair not in snap.stockout_risks:
                 continue
-            risk = snap.stockout_risks[pair]
-            fc = snap.forecasts[pair]
+            risk, fc = snap.stockout_risks[pair], snap.forecasts[pair]
             matrix.append(
                 DemoScenarioStockRow(
                     facility_code=fac.code,
@@ -50,7 +46,16 @@ def get_demo_scenario_view(db: Session, analytics: AnalyticsService) -> DemoScen
                 )
             )
             stockout_items.append(stockout_to_schema(risk, fc, fac, med))
+    return matrix, stockout_items
 
+
+def get_demo_scenario_view(db: Session, analytics: AnalyticsService) -> DemoScenarioResponse:
+    """Return full live analysis of the canonical A/B/C x X/Y/Z scenario."""
+    analysis = analytics.get_analysis(db, "demo")
+    loaded, snap = analysis.loaded, analysis.snapshot
+    fac_map = {f.id: f for f in loaded.facilities}
+    med_map = {m.id: m for m in loaded.medicines}
+    matrix, stockout_items = _build_demo_matrix(analysis)
     expiry_items = [
         expiry_to_schema(e, fac_map[e.facility_id], med_map[e.medicine_id])
         for e in snap.expiry_results

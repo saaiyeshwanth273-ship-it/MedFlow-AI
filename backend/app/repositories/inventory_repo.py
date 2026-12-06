@@ -77,24 +77,28 @@ class InventoryRepository:
         self._db.refresh(meta)
         return meta.data_version
 
-    def load_scenario(self, scenario_key: str) -> LoadedScenario:
-        """Fetch all entities for a scenario in 8 flat indexed queries (zero N+1)."""
-        meta = self.get_metadata(scenario_key)
+    def _load_facilities(self, scenario_key: str) -> list[FacilityInput]:
+        stmt = select(Facility).where(Facility.scenario_key == scenario_key).order_by(Facility.id)
+        return [
+            FacilityInput(
+                f.id,
+                f.code,
+                f.name,
+                f.facility_type,
+                f.latitude,
+                f.longitude,
+                f.storage_capacity_units,
+                f.has_cold_chain,
+                f.vehicle_capacity_units,
+            )
+            for f in self._db.execute(stmt).scalars().all()
+        ]
 
-        fac_rows = (
-            self._db.execute(
-                select(Facility).where(Facility.scenario_key == scenario_key).order_by(Facility.id)
-            )
-            .scalars()
-            .all()
-        )
-        lt_rows = (
-            self._db.execute(
-                select(SupplierLeadTime).where(SupplierLeadTime.scenario_key == scenario_key)
-            )
-            .scalars()
-            .all()
-        )
+    def _load_lead_times_and_medicines(
+        self, scenario_key: str
+    ) -> tuple[dict[tuple[int, int], LeadTimeInput], list[MedicineInput]]:
+        stmt = select(SupplierLeadTime).where(SupplierLeadTime.scenario_key == scenario_key)
+        lt_rows = self._db.execute(stmt).scalars().all()
         med_ids = {lt.medicine_id for lt in lt_rows}
         med_rows = (
             self._db.execute(select(Medicine).where(Medicine.id.in_(med_ids)).order_by(Medicine.id))
@@ -103,16 +107,56 @@ class InventoryRepository:
             if med_ids
             else []
         )
-        batch_rows = (
-            self._db.execute(
-                select(StockBatch)
-                .where(StockBatch.scenario_key == scenario_key)
-                .order_by(StockBatch.expiry_date, StockBatch.id)
+        medicines = [
+            MedicineInput(
+                m.id,
+                m.code,
+                m.generic_name,
+                m.unit,
+                m.pack_size,
+                m.moq,
+                m.shelf_life_days,
+                m.requires_cold_chain,
+                m.unit_cost,
+                Criticality(m.criticality),
             )
-            .scalars()
-            .all()
+            for m in med_rows
+        ]
+        lead_times = {
+            (lt.facility_id, lt.medicine_id): LeadTimeInput(
+                lt.facility_id,
+                lt.medicine_id,
+                lt.mean_lead_time_days,
+                lt.std_lead_time_days,
+                lt.on_order_quantity,
+                lt.expected_delivery_date,
+            )
+            for lt in lt_rows
+        }
+        return lead_times, medicines
+
+    def _load_batches(self, scenario_key: str) -> list[BatchInput]:
+        stmt = (
+            select(StockBatch)
+            .where(StockBatch.scenario_key == scenario_key)
+            .order_by(StockBatch.expiry_date, StockBatch.id)
         )
-        cons_rows = self._db.execute(
+        return [
+            BatchInput(
+                b.id,
+                b.batch_code,
+                b.facility_id,
+                b.medicine_id,
+                b.quantity_on_hand,
+                b.reserved_quantity,
+                b.expiry_date,
+                b.received_date,
+            )
+            for b in self._db.execute(stmt).scalars().all()
+        ]
+
+    def _load_consumption(self, scenario_key: str) -> dict[tuple[int, int], list[ConsumptionPoint]]:
+        rows = self._db.execute(
             select(
                 ConsumptionRecord.facility_id,
                 ConsumptionRecord.medicine_id,
@@ -122,6 +166,14 @@ class InventoryRepository:
             .where(ConsumptionRecord.scenario_key == scenario_key)
             .order_by(ConsumptionRecord.consumption_date)
         ).all()
+        grouped: dict[tuple[int, int], list[ConsumptionPoint]] = defaultdict(list)
+        for fid, mid, cdate, qty in rows:
+            grouped[(int(fid), int(mid))].append(ConsumptionPoint(cdate, float(qty)))
+        return dict(grouped)
+
+    def _load_distances_and_transfers(
+        self, scenario_key: str, med_cost: dict[int, float]
+    ) -> tuple[dict[tuple[int, int], tuple[float, float]], list[PersistedTransferSummary]]:
         dist_rows = self._db.execute(
             select(
                 FacilityDistance.from_facility_id,
@@ -130,7 +182,8 @@ class InventoryRepository:
                 FacilityDistance.transit_hours,
             ).where(FacilityDistance.scenario_key == scenario_key)
         ).all()
-        transfer_rows = (
+        distances = {(int(s), int(d)): (float(k), float(h)) for s, d, k, h in dist_rows}
+        t_rows = (
             self._db.execute(
                 select(TransferProposal).where(
                     TransferProposal.scenario_key == scenario_key,
@@ -140,95 +193,43 @@ class InventoryRepository:
             .scalars()
             .all()
         )
-
-        facilities = [
-            FacilityInput(
-                id=f.id,
-                code=f.code,
-                name=f.name,
-                facility_type=f.facility_type,
-                latitude=f.latitude,
-                longitude=f.longitude,
-                storage_capacity_units=f.storage_capacity_units,
-                has_cold_chain=f.has_cold_chain,
-                vehicle_capacity_units=f.vehicle_capacity_units,
-            )
-            for f in fac_rows
-        ]
-        medicines = [
-            MedicineInput(
-                id=m.id,
-                code=m.code,
-                generic_name=m.generic_name,
-                unit=m.unit,
-                pack_size=m.pack_size,
-                moq=m.moq,
-                shelf_life_days=m.shelf_life_days,
-                requires_cold_chain=m.requires_cold_chain,
-                unit_cost=m.unit_cost,
-                criticality=Criticality(m.criticality),
-            )
-            for m in med_rows
-        ]
-        med_cost = {m.id: m.unit_cost for m in medicines}
-        batches = [
-            BatchInput(
-                id=b.id,
-                batch_code=b.batch_code,
-                facility_id=b.facility_id,
-                medicine_id=b.medicine_id,
-                quantity_on_hand=b.quantity_on_hand,
-                reserved_quantity=b.reserved_quantity,
-                expiry_date=b.expiry_date,
-                received_date=b.received_date,
-            )
-            for b in batch_rows
-        ]
-        cons_by_pair: dict[tuple[int, int], list[ConsumptionPoint]] = defaultdict(list)
-        for fid, mid, cdate, qty in cons_rows:
-            cons_by_pair[(int(fid), int(mid))].append(
-                ConsumptionPoint(consumption_date=cdate, quantity_consumed=float(qty))
-            )
-        lead_times = {
-            (lt.facility_id, lt.medicine_id): LeadTimeInput(
-                facility_id=lt.facility_id,
-                medicine_id=lt.medicine_id,
-                mean_lead_time_days=lt.mean_lead_time_days,
-                std_lead_time_days=lt.std_lead_time_days,
-                on_order_quantity=lt.on_order_quantity,
-                expected_delivery_date=lt.expected_delivery_date,
-            )
-            for lt in lt_rows
-        }
-        distances = {
-            (int(src), int(dst)): (float(dkm), float(th)) for src, dst, dkm, th in dist_rows
-        }
-        persisted = [
+        transfers = [
             PersistedTransferSummary(
-                to_facility_id=t.to_facility_id,
-                medicine_id=t.medicine_id,
-                quantity=t.quantity,
-                status=t.status,
-                risk_before=RiskLevel(t.risk_before),
-                risk_after=RiskLevel(t.risk_after),
-                expiry_units_rescued=t.expiry_units_rescued,
-                unit_cost=med_cost.get(t.medicine_id, 0.0),
+                t.to_facility_id,
+                t.medicine_id,
+                t.quantity,
+                t.status,
+                RiskLevel(t.risk_before),
+                RiskLevel(t.risk_after),
+                t.expiry_units_rescued,
+                med_cost.get(t.medicine_id, 0.0),
             )
-            for t in transfer_rows
+            for t in t_rows
         ]
+        return distances, transfers
 
+    def load_scenario(self, scenario_key: str) -> LoadedScenario:
+        """Fetch all entities for a scenario in 8 flat indexed queries (zero N+1)."""
+        meta = self.get_metadata(scenario_key)
+        facilities = self._load_facilities(scenario_key)
+        lead_times, medicines = self._load_lead_times_and_medicines(scenario_key)
+        batches = self._load_batches(scenario_key)
+        consumption = self._load_consumption(scenario_key)
+        distances, persisted = self._load_distances_and_transfers(
+            scenario_key, {m.id: m.unit_cost for m in medicines}
+        )
         return LoadedScenario(
-            scenario_key=scenario_key,
-            as_of_date=meta.as_of_date,
-            seed_value=meta.seed_value,
-            data_version=meta.data_version,
-            facilities=facilities,
-            medicines=medicines,
-            batches=batches,
-            consumption_by_pair=dict(cons_by_pair),
-            lead_times=lead_times,
-            distances=distances,
-            persisted_transfers=persisted,
+            scenario_key,
+            meta.as_of_date,
+            meta.seed_value,
+            meta.data_version,
+            facilities,
+            medicines,
+            batches,
+            consumption,
+            lead_times,
+            distances,
+            persisted,
         )
 
     def get_batch_by_id(self, batch_id: int) -> StockBatch | None:

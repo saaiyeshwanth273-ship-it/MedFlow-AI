@@ -19,6 +19,116 @@ from app.domain.types import (
 )
 
 
+def _compute_capped_quantity(
+    raw_qty: float,
+    fc: ForecastResult,
+    med: MedicineInput,
+    storage_cap: int,
+    config: DomainConfig,
+) -> tuple[int, bool, bool]:
+    qty = _round_to_moq_and_pack(raw_qty, med.moq, med.pack_size)
+    shelf_cap = int(
+        math.floor(
+            fc.mean_daily_demand * med.shelf_life_days * config.procurement_shelf_life_utilization
+        )
+    )
+    capped_shelf = False
+    capped_storage = False
+    if shelf_cap > 0 and qty > shelf_cap:
+        qty = _floor_to_pack(shelf_cap, med.pack_size)
+        capped_shelf = True
+    if qty > storage_cap:
+        qty = _floor_to_pack(storage_cap, med.pack_size)
+        capped_storage = True
+    return qty, capped_shelf, capped_storage
+
+
+def _assemble_recommendation(
+    fac: FacilityInput,
+    med: MedicineInput,
+    fc: ForecastResult,
+    risk: StockoutRiskResult,
+    lt: LeadTimeInput,
+    qty_info: tuple[int, bool, bool],
+    levels: tuple[float, float, int, int],
+    as_of_date: date,
+    config: DomainConfig,
+) -> ProcurementRecommendation:
+    final_qty, cap_shelf, cap_store = qty_info
+    rop, target, net_pos, approved_in = levels
+    days_wait = (
+        max(0, int(math.floor(risk.days_to_stockout_p50 - lt.mean_lead_time_days)))
+        if risk.days_to_stockout_p50 is not None
+        else 0
+    )
+    order_by = as_of_date + timedelta(days=days_wait)
+    est_cost = round(final_qty * med.unit_cost, 2)
+    evidence = build_procurement_evidence(
+        facility=fac,
+        medicine=med,
+        forecast=fc,
+        lead_time=lt,
+        risk=risk,
+        recommended_quantity=final_qty,
+        reorder_point=rop,
+        net_position=net_pos,
+        approved_inbound=approved_in,
+        order_by_str=order_by.isoformat(),
+        estimated_cost=est_cost,
+        config=config,
+    )
+    return ProcurementRecommendation(
+        fac.id,
+        med.id,
+        final_qty,
+        rop,
+        target,
+        net_pos,
+        approved_in,
+        lt.on_order_quantity,
+        order_by,
+        risk.risk_level,
+        est_cost,
+        cap_shelf,
+        cap_store,
+        _build_reason(net_pos, rop, approved_in, cap_shelf, cap_store),
+        evidence,
+    )
+
+
+def _build_pair_recommendation(
+    fac: FacilityInput,
+    med: MedicineInput,
+    fc: ForecastResult,
+    risk: StockoutRiskResult,
+    lt: LeadTimeInput,
+    approved_in: int,
+    storage_cap: int,
+    as_of_date: date,
+    config: DomainConfig,
+) -> ProcurementRecommendation | None:
+    if fc.method == ForecastMethod.INSUFFICIENT_HISTORY or fc.mean_daily_demand <= 1e-6:
+        return None
+    safety = compute_safety_stock(
+        daily_demand_mean=fc.mean_daily_demand,
+        daily_demand_std=fc.daily_residual_std,
+        lead_time=lt,
+        criticality=med.criticality,
+        config=config,
+    )
+    rop = round(fc.mean_daily_demand * lt.mean_lead_time_days + safety, 2)
+    target = round(rop + config.procurement_review_period_days * fc.mean_daily_demand, 2)
+    net_pos = risk.usable_stock + lt.on_order_quantity + approved_in
+    if net_pos > rop or target <= float(net_pos):
+        return None
+    qty_info = _compute_capped_quantity(target - float(net_pos), fc, med, storage_cap, config)
+    if qty_info[0] <= 0:
+        return None
+    return _assemble_recommendation(
+        fac, med, fc, risk, lt, qty_info, (rop, target, net_pos, approved_in), as_of_date, config
+    )
+
+
 def plan_procurement(
     *,
     facilities: dict[int, FacilityInput],
@@ -32,123 +142,31 @@ def plan_procurement(
     config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
 ) -> list[ProcurementRecommendation]:
     """Compute procurement recommendations strictly AFTER accounting for approved transfers."""
-    remaining_storage = {
+    rem_storage = {
         fid: max(0, fac.storage_capacity_units - storage_used_by_facility.get(fid, 0))
         for fid, fac in facilities.items()
     }
-    ordered_pairs = sorted(
+    ordered = sorted(
         risks.keys(),
-        key=lambda p: (
-            risks[p].days_to_stockout_p50 if risks[p].days_to_stockout_p50 is not None else 9999.0,
-            p[0],
-            p[1],
-        ),
+        key=lambda p: (risks[p].days_to_stockout_p50 or 9999.0, p[0], p[1]),
     )
-
-    recommendations: list[ProcurementRecommendation] = []
-    for fid, mid in ordered_pairs:
-        fc = forecasts[(fid, mid)]
-        risk = risks[(fid, mid)]
-        if fc.method == ForecastMethod.INSUFFICIENT_HISTORY or fc.mean_daily_demand <= 1e-6:
-            continue
-
-        fac = facilities[fid]
-        med = medicines[mid]
-        lt = lead_times[(fid, mid)]
-        approved_in = approved_inbound_by_pair.get((fid, mid), 0)
-
-        safety_stock = compute_safety_stock(
-            daily_demand_mean=fc.mean_daily_demand,
-            daily_demand_std=fc.daily_residual_std,
-            lead_time=lt,
-            criticality=med.criticality,
-            config=config,
+    recs: list[ProcurementRecommendation] = []
+    for fid, mid in ordered:
+        rec = _build_pair_recommendation(
+            facilities[fid],
+            medicines[mid],
+            forecasts[(fid, mid)],
+            risks[(fid, mid)],
+            lead_times[(fid, mid)],
+            approved_inbound_by_pair.get((fid, mid), 0),
+            rem_storage[fid],
+            as_of_date,
+            config,
         )
-        lead_time_demand = fc.mean_daily_demand * lt.mean_lead_time_days
-        reorder_point = round(lead_time_demand + safety_stock, 2)
-        target_level = round(
-            reorder_point + config.procurement_review_period_days * fc.mean_daily_demand, 2
-        )
-        net_position = risk.usable_stock + lt.on_order_quantity + approved_in
-        if net_position > reorder_point:
-            continue
-
-        raw_qty = max(0.0, target_level - float(net_position))
-        if raw_qty <= 0.0:
-            continue
-
-        rounded_qty = _round_to_moq_and_pack(raw_qty, med.moq, med.pack_size)
-        shelf_cap = int(
-            math.floor(
-                fc.mean_daily_demand
-                * med.shelf_life_days
-                * config.procurement_shelf_life_utilization
-            )
-        )
-        storage_cap = remaining_storage[fid]
-
-        capped_shelf = False
-        capped_storage = False
-        final_qty = rounded_qty
-        if shelf_cap > 0 and final_qty > shelf_cap:
-            final_qty = _floor_to_pack(shelf_cap, med.pack_size)
-            capped_shelf = True
-        if final_qty > storage_cap:
-            final_qty = _floor_to_pack(storage_cap, med.pack_size)
-            capped_storage = True
-        if final_qty <= 0:
-            continue
-
-        days_until_order = 0
-        if risk.days_to_stockout_p50 is not None:
-            days_until_order = max(
-                0, int(math.floor(risk.days_to_stockout_p50 - lt.mean_lead_time_days))
-            )
-        order_by = as_of_date + timedelta(days=days_until_order)
-        est_cost = round(final_qty * med.unit_cost, 2)
-        reason = _build_reason(
-            net_position=net_position,
-            reorder_point=reorder_point,
-            approved_in=approved_in,
-            capped_shelf=capped_shelf,
-            capped_storage=capped_storage,
-        )
-        evidence = build_procurement_evidence(
-            facility=fac,
-            medicine=med,
-            forecast=fc,
-            lead_time=lt,
-            risk=risk,
-            recommended_quantity=final_qty,
-            reorder_point=reorder_point,
-            net_position=net_position,
-            approved_inbound=approved_in,
-            order_by_str=order_by.isoformat(),
-            estimated_cost=est_cost,
-            config=config,
-        )
-        recommendations.append(
-            ProcurementRecommendation(
-                facility_id=fid,
-                medicine_id=mid,
-                recommended_quantity=final_qty,
-                reorder_point=reorder_point,
-                target_stock_level=target_level,
-                net_stock_position=net_position,
-                approved_inbound_transfers=approved_in,
-                on_order_quantity=lt.on_order_quantity,
-                order_by_date=order_by,
-                urgency=risk.risk_level,
-                estimated_cost=est_cost,
-                capped_by_shelf_life=capped_shelf,
-                capped_by_storage=capped_storage,
-                reason=reason,
-                evidence=evidence,
-            )
-        )
-        remaining_storage[fid] = max(0, remaining_storage[fid] - final_qty)
-
-    return recommendations
+        if rec is not None:
+            recs.append(rec)
+            rem_storage[fid] = max(0, rem_storage[fid] - rec.recommended_quantity)
+    return recs
 
 
 def _round_to_moq_and_pack(raw_qty: float, moq: int, pack_size: int) -> int:
@@ -164,7 +182,6 @@ def _floor_to_pack(cap_units: int, pack_size: int) -> int:
 
 
 def _build_reason(
-    *,
     net_position: int,
     reorder_point: float,
     approved_in: int,

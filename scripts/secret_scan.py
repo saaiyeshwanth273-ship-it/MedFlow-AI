@@ -9,10 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DENYLIST = ROOT / ".local-privacy-denylist.txt"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DENYLIST = REPO_ROOT / ".local-privacy-denylist.txt"
 
-_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "dist"})
+_SKIP_DIRS = frozenset({".git", ".venv", "venv", "node_modules", "dist", "dist-package"})
 _TEXT_EXTS = frozenset(
     {
         ".py",
@@ -60,10 +60,14 @@ _FORBIDDEN_ARTEFACT_DIRS = frozenset(
         "coverage",
         "test-results",
         "playwright-report",
+        "blob-report",
+        ".vite",
     }
 )
 _FORBIDDEN_ARTEFACT_FILES = frozenset({".env", ".coverage", "coverage.xml"})
-_FORBIDDEN_ARTEFACT_EXTS = frozenset({".pyc", ".pyo", ".db", ".db-wal", ".db-shm", ".sqlite"})
+_FORBIDDEN_ARTEFACT_EXTS = frozenset(
+    {".pyc", ".pyo", ".db", ".db-wal", ".db-shm", ".sqlite", ".tsbuildinfo"}
+)
 
 
 def _load_denylist(path: Path | None) -> list[str]:
@@ -76,12 +80,12 @@ def _load_denylist(path: Path | None) -> list[str]:
     return terms
 
 
-def _scan_files(denylist: list[str], check_artefacts: bool) -> list[str]:
+def _scan_files(root: Path, denylist: list[str], check_artefacts: bool) -> list[str]:
     findings: list[str] = []
     lower_deny = [t.lower() for t in denylist]
 
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        rel_dir = Path(dirpath).relative_to(ROOT)
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
         if any(part in _SKIP_DIRS for part in rel_dir.parts):
             dirnames[:] = []
             continue
@@ -97,7 +101,7 @@ def _scan_files(denylist: list[str], check_artefacts: bool) -> list[str]:
 
         for fname in filenames:
             fpath = Path(dirpath) / fname
-            rel = fpath.relative_to(ROOT).as_posix()
+            rel = fpath.relative_to(root).as_posix()
             if fname == ".local-privacy-denylist.txt":
                 continue
             if (
@@ -126,32 +130,26 @@ def _scan_files(denylist: list[str], check_artefacts: bool) -> list[str]:
     return findings
 
 
-def _scan_git_metadata(denylist: list[str]) -> list[str]:
+def _scan_git_metadata(git_root: Path, denylist: list[str]) -> list[str]:
     findings: list[str] = []
-    if not (ROOT / ".git").exists():
+    git_dir = git_root / ".git"
+    if not git_dir.exists():
         return findings
     lower_deny = [t.lower() for t in denylist]
 
-    cfg = subprocess.run(
-        ["git", "config", "--local", "--list"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if cfg.returncode == 0:
-        for line in cfg.stdout.splitlines():
+    git_config_file = git_dir / "config"
+    if git_config_file.is_file():
+        cfg_text = git_config_file.read_text(encoding="utf-8", errors="ignore")
+        for lineno, line in enumerate(cfg_text.splitlines(), start=1):
             low = line.lower()
             if any(term in low for term in lower_deny):
-                findings.append("[GIT_CONFIG_PRIVACY] Local git config matches privacy denylist")
-            if low.startswith("user.email=") and not low.endswith(".example"):
-                findings.append(
-                    "[GIT_CONFIG_EMAIL] Local git user.email is not a .example placeholder"
-                )
+                findings.append(f"[GIT_CONFIG_PRIVACY] .git/config:{lineno}")
+            if re.match(r"^\s*email\s*=", low) and not low.strip().endswith(".example"):
+                findings.append(f"[GIT_CONFIG_EMAIL] .git/config:{lineno} is not .example")
 
     log = subprocess.run(
         ["git", "log", "--format=%H|%an|%ae|%cn|%ce"],
-        cwd=str(ROOT),
+        cwd=str(git_root),
         capture_output=True,
         text=True,
         check=False,
@@ -161,8 +159,13 @@ def _scan_git_metadata(denylist: list[str]) -> list[str]:
             low = line.lower()
             if any(term in low for term in lower_deny):
                 commit_sha = line.split("|", 1)[0][:8]
+                findings.append(f"[GIT_COMMIT_PRIVACY] Commit {commit_sha} matched denylist")
+            parts = line.split("|")
+            if len(parts) == 5 and (
+                not parts[2].endswith(".example") or not parts[4].endswith(".example")
+            ):
                 findings.append(
-                    f"[GIT_COMMIT_PRIVACY] Commit {commit_sha} matches privacy denylist"
+                    f"[GIT_COMMIT_EMAIL] Commit {parts[0][:8]} uses non-placeholder email"
                 )
     return findings
 
@@ -170,6 +173,18 @@ def _scan_git_metadata(denylist: list[str]) -> list[str]:
 def main() -> None:
     """Run secret, privacy denylist, build-artefact, and git-metadata checks."""
     parser = argparse.ArgumentParser(description="MedFlow AI secret and hygiene scanner")
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=REPO_ROOT,
+        help="Directory to scan (defaults to repository root).",
+    )
+    parser.add_argument(
+        "--git-root",
+        type=Path,
+        default=None,
+        help="Optional git repository root whose .git/config and git log should also be scanned.",
+    )
     parser.add_argument(
         "--denylist",
         type=Path,
@@ -183,23 +198,27 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    scan_root = args.root.resolve()
+    git_root = (args.git_root or scan_root).resolve()
     env_path = os.environ.get("MEDFLOW_PRIVACY_DENYLIST", "").strip()
     denylist_path = args.denylist or (Path(env_path) if env_path else DEFAULT_DENYLIST)
     terms = _load_denylist(denylist_path)
 
-    findings = _scan_files(terms, check_artefacts=args.check_artefacts)
-    findings.extend(_scan_git_metadata(terms))
+    file_findings = _scan_files(scan_root, terms, check_artefacts=args.check_artefacts)
+    git_findings = _scan_git_metadata(git_root, terms)
+    findings = file_findings + git_findings
 
     print(
-        f"[secret_scan] Denylist terms loaded: {len(terms)} | "
-        f"Artefact check: {args.check_artefacts} | Findings: {len(findings)}"
+        f"[secret_scan] Root: {scan_root.name} | Denylist terms: {len(terms)} | "
+        f"Artefact check: {args.check_artefacts} | "
+        f"File findings: {len(file_findings)} | Git findings: {len(git_findings)}"
     )
     for item in findings:
         print(f"  - {item}")
 
     if findings:
         sys.exit(1)
-    print("[secret_scan] PASS: No secrets, local paths, privacy hits, or metadata leaks found.")
+    print("[secret_scan] PASS: 0 secrets, local paths, privacy hits, or metadata leaks found.")
 
 
 if __name__ == "__main__":

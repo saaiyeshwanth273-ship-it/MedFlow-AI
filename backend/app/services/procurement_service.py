@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
@@ -13,28 +12,15 @@ from app.domain.config import DEFAULT_DOMAIN_CONFIG
 from app.repositories.inventory_repo import InventoryRepository
 from app.repositories.proposal_repo import ProposalRepository
 from app.schemas.procurement import CreateProcurementProposalRequest, ProcurementProposalResponse
-from app.services.analytics_service import AnalyticsService
+from app.services.analytics_service import AnalyticsService, CachedAnalysis
 from app.services.audit_service import record_audit_event
+from app.services.redistribution_context import assert_not_self_decision, begin_immediate_write
 from app.services.serializers import serialize_evidence_json, serialize_procurement_proposals
 
 
-def _begin_immediate_write(db: Session) -> None:
-    bind = db.get_bind()
-    if bind.dialect.name != "sqlite":
-        return
-    if db.in_transaction():
-        db.commit()
-    db.execute(text("BEGIN IMMEDIATE"))
-
-
-def create_procurement_proposal(
-    db: Session,
-    *,
-    req: CreateProcurementProposalRequest,
-    actor: User,
-    analytics: AnalyticsService,
-) -> ProcurementProposalResponse:
-    """Persist a HUMAN-created procurement proposal grounded in post-redistribution math."""
+def _check_procurement_bola(
+    db: Session, req: CreateProcurementProposalRequest, actor: User
+) -> None:
     if actor.role == "facility_manager" and actor.facility_id != req.facility_id:
         record_audit_event(
             db,
@@ -50,7 +36,12 @@ def create_procurement_proposal(
             "Facility managers may only request procurement for their facility."
         )
 
-    analysis = analytics.get_analysis(db, req.scenario)
+
+def _build_procurement_row(
+    req: CreateProcurementProposalRequest,
+    actor: User,
+    analysis: CachedAnalysis,
+) -> ProcurementProposal:
     rec = next(
         (
             r
@@ -63,15 +54,12 @@ def create_procurement_proposal(
         raise NotFoundError(
             "No procurement need exists for this facility-medicine pair after redistribution."
         )
-
     med = next(m for m in analysis.loaded.medicines if m.id == req.medicine_id)
     qty = req.quantity if req.quantity is not None else rec.recommended_quantity
-    est_cost = round(qty * med.unit_cost, 2)
-    expires_on = analysis.loaded.as_of_date + timedelta(
+    expires = analysis.loaded.as_of_date + timedelta(
         days=DEFAULT_DOMAIN_CONFIG.proposal_max_ttl_days
     )
-
-    row = ProcurementProposal(
+    return ProcurementProposal(
         scenario_key=req.scenario,
         facility_id=req.facility_id,
         medicine_id=req.medicine_id,
@@ -80,13 +68,26 @@ def create_procurement_proposal(
         target_stock_level=rec.target_stock_level,
         order_by_date=rec.order_by_date,
         urgency=rec.urgency.value,
-        estimated_cost=est_cost,
+        estimated_cost=round(qty * med.unit_cost, 2),
         status="PROPOSED",
         proposal_source="HUMAN",
-        expires_on_date=expires_on,
+        expires_on_date=expires,
         requested_by_user_id=actor.id,
         explanation_json=serialize_evidence_json(rec.evidence),
     )
+
+
+def create_procurement_proposal(
+    db: Session,
+    *,
+    req: CreateProcurementProposalRequest,
+    actor: User,
+    analytics: AnalyticsService,
+) -> ProcurementProposalResponse:
+    """Persist a HUMAN-created procurement proposal grounded in post-redistribution math."""
+    _check_procurement_bola(db, req, actor)
+    analysis = analytics.get_analysis(db, req.scenario)
+    row = _build_procurement_row(req, actor, analysis)
     db.add(row)
     db.flush()
     InventoryRepository(db).bump_data_version(req.scenario)
@@ -98,53 +99,81 @@ def create_procurement_proposal(
         resource_type="procurement_proposal",
         resource_id=row.id,
         outcome="SUCCESS",
-        detail={"quantity": qty, "facility_id": req.facility_id, "medicine_id": req.medicine_id},
+        detail={
+            "quantity": row.recommended_quantity,
+            "facility_id": req.facility_id,
+            "medicine_id": req.medicine_id,
+        },
     )
     db.commit()
     return serialize_procurement_proposals(db, [row])[0]
 
 
-def approve_procurement_proposal(
+def _load_proposed_procurement(
     db: Session,
-    *,
+    prop_repo: ProposalRepository,
     proposal_id: int,
-    decision_note: str,
     actor: User,
-    analytics: AnalyticsService,
-) -> ProcurementProposalResponse:
-    """Approve a procurement proposal (supply_officer only, non-self-approval, optimistic lock)."""
-    _begin_immediate_write(db)
-    prop_repo = ProposalRepository(db)
-    inv_repo = InventoryRepository(db)
+    self_action: str,
+    self_msg: str,
+    verb: str,
+) -> ProcurementProposal:
     proposal = prop_repo.get_procurement(proposal_id)
     if proposal is None:
         db.rollback()
         raise NotFoundError("Procurement proposal not found.")
-
-    if proposal.proposal_source == "HUMAN" and proposal.requested_by_user_id == actor.id:
-        record_audit_event(
-            db,
-            actor=actor,
-            action="SELF_APPROVAL_DENIED",
-            resource_type="procurement_proposal",
-            resource_id=proposal_id,
-            outcome="DENIED",
-            detail={"proposal_source": proposal.proposal_source},
-        )
-        db.commit()
-        raise AuthorizationError(
-            "Self-approval of human-created procurement proposals is forbidden."
-        )
-
+    assert_not_self_decision(
+        db,
+        proposal_source=proposal.proposal_source,
+        requested_by_user_id=proposal.requested_by_user_id,
+        actor=actor,
+        resource_type="procurement_proposal",
+        proposal_id=proposal_id,
+        action_label=self_action,
+        message=self_msg,
+    )
     if proposal.status != "PROPOSED":
         db.rollback()
         raise ConflictError(
-            f"Procurement proposal cannot be approved from status '{proposal.status}'.",
+            f"Procurement proposal cannot be {verb} from status '{proposal.status}'.",
             code="INVALID_PROPOSAL_STATE",
         )
+    return proposal
 
-    meta = inv_repo.get_metadata(proposal.scenario_key)
-    if proposal.expires_on_date < meta.as_of_date:
+
+def _commit_procurement_decision(
+    db: Session,
+    proposal: ProcurementProposal,
+    inv_repo: InventoryRepository,
+    analytics: AnalyticsService,
+    actor: User,
+    action: str,
+    detail: dict[str, object],
+) -> ProcurementProposalResponse:
+    inv_repo.bump_data_version(proposal.scenario_key)
+    analytics.invalidate(proposal.scenario_key)
+    record_audit_event(
+        db,
+        actor=actor,
+        action=action,
+        resource_type="procurement_proposal",
+        resource_id=proposal.id,
+        outcome="SUCCESS",
+        detail=detail,
+    )
+    db.commit()
+    db.refresh(proposal)
+    return serialize_procurement_proposals(db, [proposal])[0]
+
+
+def _expire_procurement_if_past_due(
+    db: Session,
+    proposal: ProcurementProposal,
+    prop_repo: ProposalRepository,
+    as_of_date: date,
+    actor: User,
+) -> None:
+    if proposal.expires_on_date < as_of_date:
         prop_repo.cas_transition_procurement(
             proposal_id=proposal.id,
             expected_version=proposal.version,
@@ -156,6 +185,29 @@ def approve_procurement_proposal(
         db.commit()
         raise ConflictError("Procurement proposal has expired.", code="PROPOSAL_EXPIRED")
 
+
+def approve_procurement_proposal(
+    db: Session,
+    *,
+    proposal_id: int,
+    decision_note: str,
+    actor: User,
+    analytics: AnalyticsService,
+) -> ProcurementProposalResponse:
+    """Approve a procurement proposal (supply_officer only, non-self-approval, optimistic lock)."""
+    begin_immediate_write(db)
+    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
+    proposal = _load_proposed_procurement(
+        db,
+        prop_repo,
+        proposal_id,
+        actor,
+        "SELF_APPROVAL_DENIED",
+        "Self-approval of human-created procurement proposals is forbidden.",
+        "approved",
+    )
+    meta = inv_repo.get_metadata(proposal.scenario_key)
+    _expire_procurement_if_past_due(db, proposal, prop_repo, meta.as_of_date, actor)
     prop_repo.cas_transition_procurement(
         proposal_id=proposal.id,
         expected_version=proposal.version,
@@ -172,21 +224,15 @@ def approve_procurement_proposal(
         lt_row.expected_delivery_date = meta.as_of_date + timedelta(
             days=max(1, int(round(lt_row.mean_lead_time_days)))
         )
-
-    inv_repo.bump_data_version(proposal.scenario_key)
-    analytics.invalidate(proposal.scenario_key)
-    record_audit_event(
+    return _commit_procurement_decision(
         db,
-        actor=actor,
-        action="PROCUREMENT_APPROVED",
-        resource_type="procurement_proposal",
-        resource_id=proposal.id,
-        outcome="SUCCESS",
-        detail={"quantity": proposal.recommended_quantity},
+        proposal,
+        inv_repo,
+        analytics,
+        actor,
+        "PROCUREMENT_APPROVED",
+        {"quantity": proposal.recommended_quantity},
     )
-    db.commit()
-    db.refresh(proposal)
-    return serialize_procurement_proposals(db, [proposal])[0]
 
 
 def reject_procurement_proposal(
@@ -198,34 +244,17 @@ def reject_procurement_proposal(
     analytics: AnalyticsService,
 ) -> ProcurementProposalResponse:
     """Reject a procurement proposal with mandatory note and non-self-approval check."""
-    _begin_immediate_write(db)
-    prop_repo = ProposalRepository(db)
-    inv_repo = InventoryRepository(db)
-    proposal = prop_repo.get_procurement(proposal_id)
-    if proposal is None:
-        db.rollback()
-        raise NotFoundError("Procurement proposal not found.")
-
-    if proposal.proposal_source == "HUMAN" and proposal.requested_by_user_id == actor.id:
-        record_audit_event(
-            db,
-            actor=actor,
-            action="SELF_DECISION_DENIED",
-            resource_type="procurement_proposal",
-            resource_id=proposal_id,
-            outcome="DENIED",
-            detail={"action": "reject"},
-        )
-        db.commit()
-        raise AuthorizationError("Cannot reject your own human-created proposal.")
-
-    if proposal.status != "PROPOSED":
-        db.rollback()
-        raise ConflictError(
-            f"Procurement proposal cannot be rejected from status '{proposal.status}'.",
-            code="INVALID_PROPOSAL_STATE",
-        )
-
+    begin_immediate_write(db)
+    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
+    proposal = _load_proposed_procurement(
+        db,
+        prop_repo,
+        proposal_id,
+        actor,
+        "SELF_DECISION_DENIED",
+        "Cannot reject your own human-created proposal.",
+        "rejected",
+    )
     prop_repo.cas_transition_procurement(
         proposal_id=proposal.id,
         expected_version=proposal.version,
@@ -234,17 +263,6 @@ def reject_procurement_proposal(
         decided_by_user_id=actor.id,
         decision_note=decision_note,
     )
-    inv_repo.bump_data_version(proposal.scenario_key)
-    analytics.invalidate(proposal.scenario_key)
-    record_audit_event(
-        db,
-        actor=actor,
-        action="PROCUREMENT_REJECTED",
-        resource_type="procurement_proposal",
-        resource_id=proposal.id,
-        outcome="SUCCESS",
-        detail={"note": decision_note},
+    return _commit_procurement_decision(
+        db, proposal, inv_repo, analytics, actor, "PROCUREMENT_REJECTED", {"note": decision_note}
     )
-    db.commit()
-    db.refresh(proposal)
-    return serialize_procurement_proposals(db, [proposal])[0]

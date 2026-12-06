@@ -1,0 +1,132 @@
+import type {
+  AuditLogItem,
+  DashboardResponse,
+  DemoScenarioResponse,
+  InsightItem,
+  ProcurementProposalItem,
+  ProcurementRecommendationItem,
+} from "../api/types";
+import { SAMPLE_EVIDENCE, SAMPLE_EXPIRY, SAMPLE_PROPOSAL, SAMPLE_STOCKOUT } from "./fixturesBase";
+
+export const SAMPLE_PROC_REC: ProcurementRecommendationItem = {
+  facility_id: 1,
+  facility_name: "Facility A (Rural Clinic)",
+  medicine_id: 1,
+  medicine_name: "Medicine X (Amoxicillin 500mg)",
+  unit: "units",
+  recommended_quantity: 50,
+  reorder_point: 17.5,
+  target_stock_level: 55.0,
+  net_stock_position: 5,
+  approved_inbound_transfers: 0,
+  on_order_quantity: 0,
+  order_by_date: "2026-06-30",
+  urgency: "CRITICAL",
+  estimated_cost: 125.0,
+  capped_by_shelf_life: false,
+  capped_by_storage: false,
+  reason: "Net stock (5) is below reorder point (17.5).",
+  evidence: SAMPLE_EVIDENCE,
+};
+
+export const SAMPLE_PROC_PROPOSAL: ProcurementProposalItem = {
+  id: 201,
+  scenario_key: "main",
+  facility_id: 1,
+  facility_name: "Facility A (Rural Clinic)",
+  medicine_id: 1,
+  medicine_name: "Medicine X (Amoxicillin 500mg)",
+  unit: "units",
+  recommended_quantity: 50,
+  reorder_point: 17.5,
+  target_stock_level: 55.0,
+  order_by_date: "2026-06-30",
+  urgency: "CRITICAL",
+  estimated_cost: 125.0,
+  status: "PROPOSED",
+  proposal_source: "HUMAN",
+  expires_on_date: "2026-07-07",
+  requested_by_user_id: 4,
+  requested_by_username: "manager_a",
+  decided_by_user_id: null,
+  decided_by_username: null,
+  decision_note: null,
+  version: 1,
+  created_at_utc: "2026-06-30T00:00:00Z",
+  updated_at_utc: "2026-06-30T00:00:00Z",
+  evidence: SAMPLE_EVIDENCE,
+};
+
+export const SAMPLE_INSIGHT: InsightItem = {
+  facility_id: 1,
+  medicine_id: 1,
+  facility_name: "Facility A (Rural Clinic)",
+  medicine_name: "Medicine X (Amoxicillin 500mg)",
+  risk_level: "CRITICAL",
+  priority_score: 120,
+  evidence: SAMPLE_EVIDENCE,
+};
+
+export const SAMPLE_DASHBOARD: DashboardResponse = {
+  scenario_key: "main",
+  as_of_date: "2026-06-30",
+  kpis: {
+    medicines_at_risk: 4,
+    unknown_risk_items: 2,
+    units_at_expiry_risk: 120,
+    cost_at_expiry_risk: 300.0,
+    wastage_avoided_units: 25,
+    wastage_avoided_cost: 62.5,
+    potential_wastage_avoided_units: 50,
+    potential_wastage_avoided_cost: 125.0,
+    stockouts_prevented: 1,
+    potential_stockouts_prevented: 3,
+    risk_counts: { CRITICAL: 3, HIGH: 1, MEDIUM: 2, LOW: 20, UNKNOWN: 2 },
+  },
+  top_risks: [SAMPLE_STOCKOUT],
+  top_insights: [SAMPLE_INSIGHT],
+};
+
+export const SAMPLE_DEMO: DemoScenarioResponse = {
+  as_of_date: "2026-06-30",
+  kpis: SAMPLE_DASHBOARD.kpis,
+  stock_matrix: [
+    {
+      facility_code: "FAC-A",
+      facility_name: "Facility A (Rural Clinic)",
+      medicine_code: "MED-X",
+      medicine_name: "Medicine X (Amoxicillin 500mg)",
+      usable_stock: 5,
+      days_to_stockout_label: "4.0 days",
+      risk_level: "CRITICAL",
+    },
+    {
+      facility_code: "FAC-B",
+      facility_name: "Facility B (District Depot)",
+      medicine_code: "MED-X",
+      medicine_name: "Medicine X (Amoxicillin 500mg)",
+      usable_stock: 100,
+      days_to_stockout_label: "No stockout within 60-day horizon",
+      risk_level: "LOW",
+    },
+  ],
+  stockout_risks: [SAMPLE_STOCKOUT],
+  expiry_risks: [SAMPLE_EXPIRY],
+  proposals: [SAMPLE_PROPOSAL],
+  procurement_recommendations: [SAMPLE_PROC_REC],
+  insights: [SAMPLE_INSIGHT],
+};
+
+export const SAMPLE_AUDIT: AuditLogItem = {
+  id: 1,
+  timestamp_utc: "2026-06-30T10:00:00Z",
+  correlation_id: "abc12345",
+  actor_user_id: 2,
+  actor_username: "officer_1",
+  actor_role: "supply_officer",
+  action: "TRANSFER_APPROVED",
+  resource_type: "transfer_proposal",
+  resource_id: "101",
+  outcome: "SUCCESS",
+  detail: { quantity: 25 },
+};

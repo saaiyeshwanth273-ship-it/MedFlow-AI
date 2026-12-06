@@ -13,10 +13,11 @@
   --color-brand-hover: #073763;
   --color-link: #0b5394;
 
-  /* Borders & focus indicators (verified >= 3.0:1) */
+  /* Borders & focus indicators (verified >= 3.0:1 on both light and dark surfaces) */
   --color-border: #cbd5e1;
   --color-border-strong: #64748b;
   --color-focus-ring: #1d4ed8;
+  --color-focus-ring-inverse: #fde047;
 
   /* Semantic risk tiers (always paired with icon + text) */
   --color-risk-critical-fg: #7f1d1d;

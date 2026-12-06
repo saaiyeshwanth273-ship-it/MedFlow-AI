@@ -9,56 +9,42 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(", ");
 
+function trapTabOrder(container: HTMLElement, event: KeyboardEvent): void {
+  const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (!first || !last) return;
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   active: boolean,
   onEscape: () => void,
 ): void {
   useEffect(() => {
-    if (!active) {
-      return;
-    }
+    const container = active ? containerRef.current : null;
+    if (!container) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    const container = containerRef.current;
-    if (!container) {
-      return;
-    }
+    container.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)?.focus();
 
-    const focusables = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-    focusables[0]?.focus();
-
-    const handleKeyDown = (event: KeyboardEvent) => {
+    const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         onEscape();
-        return;
-      }
-      if (event.key !== "Tab") {
-        return;
-      }
-      const currentFocusables = Array.from(
-        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      );
-      if (currentFocusables.length === 0) {
-        return;
-      }
-      const first = currentFocusables[0];
-      const last = currentFocusables[currentFocusables.length - 1];
-      if (!first || !last) {
-        return;
-      }
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
+      } else if (event.key === "Tab") {
+        trapTabOrder(container, event);
       }
     };
-
-    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", onKeyDown);
       previousFocus?.focus();
     };
   }, [active, containerRef, onEscape]);

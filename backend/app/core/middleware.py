@@ -74,28 +74,19 @@ class SecurityAndLimitsMiddleware:
                 return bytes(v).decode("latin-1")
         return None
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self._app(scope, receive, send)
-            return
+    def _check_content_length_and_rate(self, scope: Scope) -> None:
+        cl_hdr = self._extract_header(scope, b"content-length")
+        if cl_hdr is not None:
+            try:
+                if int(cl_hdr) > self._settings.max_request_body_bytes:
+                    raise PayloadTooLargeError()
+            except ValueError:
+                pass
+        client = scope.get("client")
+        client_ip = str(client[0]) if client and client[0] else "unknown"
+        self._rate_limiter.check_global_limit(client_ip)
 
-        corr_id = secrets.token_hex(8)
-        token = correlation_id_ctx.set(corr_id)
-        sec_headers = self._security_headers(corr_id)
-        response_started = False
-
-        async def _send_with_headers(message: Message) -> None:
-            nonlocal response_started
-            if message["type"] == "http.response.start":
-                response_started = True
-                raw_headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
-                existing = {k.lower() for k, _ in raw_headers}
-                for hk, hv in sec_headers:
-                    if hk not in existing:
-                        raw_headers.append((hk, hv))
-                message = {**message, "headers": raw_headers}
-            await send(message)
-
+    def _wrap_receive(self, receive: Receive) -> Receive:
         max_bytes = self._settings.max_request_body_bytes
         bytes_read = 0
 
@@ -108,36 +99,52 @@ class SecurityAndLimitsMiddleware:
                     raise PayloadTooLargeError()
             return msg
 
-        try:
-            cl_hdr = self._extract_header(scope, b"content-length")
-            if cl_hdr is not None:
-                try:
-                    if int(cl_hdr) > max_bytes:
-                        raise PayloadTooLargeError()
-                except ValueError:
-                    pass
+        return _guarded_receive
 
-            client = scope.get("client")
-            client_ip = str(client[0]) if client and client[0] else "unknown"
-            self._rate_limiter.check_global_limit(client_ip)
-            await self._app(scope, _guarded_receive, _send_with_headers)
+    def _wrap_send(
+        self, send: Send, sec_headers: list[tuple[bytes, bytes]], started: list[bool]
+    ) -> Send:
+        async def _send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                started[0] = True
+                raw_headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in raw_headers}
+                for hk, hv in sec_headers:
+                    if hk not in existing:
+                        raw_headers.append((hk, hv))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        return _send_with_headers
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        corr_id = secrets.token_hex(8)
+        token = correlation_id_ctx.set(corr_id)
+        started = [False]
+        wrapped_send = self._wrap_send(send, self._security_headers(corr_id), started)
+        try:
+            self._check_content_length_and_rate(scope)
+            await self._app(scope, self._wrap_receive(receive), wrapped_send)
         except RateLimitError as exc:
-            if not response_started:
+            if not started[0]:
                 resp = build_error_response(
                     exc.status_code,
                     exc.code,
                     exc.message,
                     extra_headers={"Retry-After": str(exc.retry_after_seconds)},
                 )
-                await resp(scope, receive, _send_with_headers)
+                await resp(scope, receive, wrapped_send)
         except MedFlowError as exc:
-            if not response_started:
+            if not started[0]:
                 resp = build_error_response(exc.status_code, exc.code, exc.message)
-                await resp(scope, receive, _send_with_headers)
+                await resp(scope, receive, wrapped_send)
         except Exception:  # noqa: BLE001 - prevent stack trace leakage to clients
             self._logger.exception("Unhandled error in ASGI pipeline")
-            if not response_started:
+            if not started[0]:
                 resp = build_error_response(500, "INTERNAL_ERROR", "An unexpected error occurred.")
-                await resp(scope, receive, _send_with_headers)
+                await resp(scope, receive, wrapped_send)
         finally:
             correlation_id_ctx.reset(token)

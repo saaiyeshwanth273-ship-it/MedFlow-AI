@@ -32,6 +32,48 @@ __all__ = [
 ]
 
 _WEEKLY_PATTERN = (1.15, 1.10, 1.05, 1.05, 1.08, 0.85, 0.72)
+_FAC_SCALE = {"DISTRICT_HOSPITAL": 1.6, "CHC": 1.0, "PHC": 0.55}
+
+
+def _populate_network_pairs(
+    facilities: list[FacilityInput],
+    medicines: list[MedicineInput],
+    base_rates: dict[int, float],
+    as_of_date: date,
+    rng: np.random.Generator,
+    lookback: int,
+) -> tuple[
+    list[BatchInput],
+    dict[tuple[int, int], list[ConsumptionPoint]],
+    dict[tuple[int, int], LeadTimeInput],
+]:
+    batches: list[BatchInput] = []
+    consumption: dict[tuple[int, int], list[ConsumptionPoint]] = {}
+    lead_times: dict[tuple[int, int], LeadTimeInput] = {}
+    next_bid = 1
+    for fac in facilities:
+        scale = _FAC_SCALE[fac.facility_type]
+        for med in medicines:
+            if med.requires_cold_chain and not fac.has_cold_chain:
+                continue
+            pair = (fac.id, med.id)
+            consumption[pair] = _generate_series_points(
+                base_rate=base_rates[med.id] * scale,
+                as_of_date=as_of_date,
+                rng=rng,
+                lookback=lookback,
+                is_short_unknown=fac.id == 10 and med.id in (29, 30),
+                is_short_ewma=fac.id == 9 and med.id in (19, 24),
+                is_intermittent=med.id >= 26,
+                has_spike=med.id in (1, 2, 3, 6) and fac.id in (3, 7, 8),
+            )
+            est_daily = max(0.3, base_rates[med.id] * scale)
+            pair_batches, next_bid = _generate_pair_batches(
+                fac, med, est_daily, as_of_date, rng, next_bid
+            )
+            batches.extend(pair_batches)
+            lead_times[pair] = _generate_lead_time(fac.id, med.id, est_daily, as_of_date, rng)
+    return batches, consumption, lead_times
 
 
 def generate_main_network(
@@ -51,41 +93,9 @@ def generate_main_network(
         for i, (c, n, u, pk, mq, sl, cc, uc, cr, _base) in enumerate(MAIN_MEDICINE_SPECS)
     ]
     base_rates = {i + 1: spec[9] for i, spec in enumerate(MAIN_MEDICINE_SPECS)}
-    fac_scale = {"DISTRICT_HOSPITAL": 1.6, "CHC": 1.0, "PHC": 0.55}
-
-    batches: list[BatchInput] = []
-    consumption: dict[tuple[int, int], list[ConsumptionPoint]] = {}
-    lead_times: dict[tuple[int, int], LeadTimeInput] = {}
-    next_batch_id = 1
-
-    for fac in facilities:
-        scale = fac_scale[fac.facility_type]
-        for med in medicines:
-            if med.requires_cold_chain and not fac.has_cold_chain:
-                continue
-            pair = (fac.id, med.id)
-            consumption[pair] = _generate_series_points(
-                base_rate=base_rates[med.id] * scale,
-                as_of_date=as_of_date,
-                rng=rng,
-                lookback=config.history_lookback_days,
-                is_short_unknown=fac.id == 10 and med.id in (29, 30),
-                is_short_ewma=fac.id == 9 and med.id in (19, 24),
-                is_intermittent=med.id >= 26,
-                has_spike=med.id in (1, 2, 3, 6) and fac.id in (3, 7, 8),
-            )
-            est_daily = max(0.3, base_rates[med.id] * scale)
-            pair_batches, next_batch_id = _generate_pair_batches(
-                fac=fac,
-                med=med,
-                est_daily=est_daily,
-                as_of_date=as_of_date,
-                rng=rng,
-                start_batch_id=next_batch_id,
-            )
-            batches.extend(pair_batches)
-            lead_times[pair] = _generate_lead_time(fac.id, med.id, est_daily, as_of_date, rng)
-
+    batches, consumption, lead_times = _populate_network_pairs(
+        facilities, medicines, base_rates, as_of_date, rng, config.history_lookback_days
+    )
     distances = build_distance_matrix(facilities, config)
     validate_network_inputs(
         facilities=facilities,
@@ -96,15 +106,7 @@ def generate_main_network(
         as_of_date=as_of_date,
     )
     return SimulatedScenarioData(
-        scenario_key="main",
-        as_of_date=as_of_date,
-        seed_value=seed,
-        facilities=facilities,
-        medicines=medicines,
-        batches=batches,
-        consumption_by_pair=consumption,
-        lead_times=lead_times,
-        distances=distances,
+        "main", as_of_date, seed, facilities, medicines, batches, consumption, lead_times, distances
     )
 
 
@@ -153,94 +155,64 @@ def _generate_series_points(
     return pts
 
 
+def _make_batch(
+    bid: int,
+    fac: FacilityInput,
+    med: MedicineInput,
+    suffix: str,
+    qty: int,
+    exp_offset: int,
+    rec_offset: int,
+    as_of_date: date,
+) -> BatchInput:
+    return BatchInput(
+        bid,
+        f"{fac.code}-{med.code}-{suffix}",
+        fac.id,
+        med.id,
+        qty,
+        0,
+        as_of_date + timedelta(days=exp_offset),
+        as_of_date - timedelta(days=rec_offset),
+    )
+
+
 def _generate_pair_batches(
-    *,
     fac: FacilityInput,
     med: MedicineInput,
     est_daily: float,
     as_of_date: date,
     rng: np.random.Generator,
-    start_batch_id: int,
+    start_bid: int,
 ) -> tuple[list[BatchInput], int]:
     out: list[BatchInput] = []
-    bid = start_batch_id
+    bid = start_bid
     is_tight = (fac.facility_type == "PHC" and med.id % 3 == 1) or (
         fac.id in (3, 4) and med.id in (1, 3, 4, 9)
     )
     is_surplus = fac.facility_type == "DISTRICT_HOSPITAL" or (fac.id == 6 and med.id % 2 == 1)
-
     if is_tight:
         qty = max(3, int(round(est_daily * float(rng.uniform(3.2, 6.5)))))
         out.append(
-            BatchInput(
-                bid,
-                f"{fac.code}-{med.code}-B1",
-                fac.id,
-                med.id,
-                qty,
-                0,
-                as_of_date + timedelta(days=int(rng.integers(60, 150))),
-                as_of_date - timedelta(days=25),
-            )
+            _make_batch(bid, fac, med, "B1", qty, int(rng.integers(60, 150)), 25, as_of_date)
         )
         bid += 1
     elif is_surplus:
-        near_qty = max(15, int(round(est_daily * float(rng.uniform(42.0, 62.0)))))
-        long_qty = max(20, int(round(est_daily * float(rng.uniform(35.0, 55.0)))))
+        q1 = max(15, int(round(est_daily * float(rng.uniform(42.0, 62.0)))))
+        q2 = max(20, int(round(est_daily * float(rng.uniform(35.0, 55.0)))))
+        out.append(_make_batch(bid, fac, med, "B1", q1, int(rng.integers(26, 42)), 60, as_of_date))
         out.append(
-            BatchInput(
-                bid,
-                f"{fac.code}-{med.code}-B1",
-                fac.id,
-                med.id,
-                near_qty,
-                0,
-                as_of_date + timedelta(days=int(rng.integers(26, 42))),
-                as_of_date - timedelta(days=60),
-            )
+            _make_batch(bid + 1, fac, med, "B2", q2, min(med.shelf_life_days, 165), 15, as_of_date)
         )
-        bid += 1
-        out.append(
-            BatchInput(
-                bid,
-                f"{fac.code}-{med.code}-B2",
-                fac.id,
-                med.id,
-                long_qty,
-                0,
-                as_of_date + timedelta(days=min(med.shelf_life_days, 165)),
-                as_of_date - timedelta(days=15),
-            )
-        )
-        bid += 1
+        bid += 2
     else:
         qty = max(8, int(round(est_daily * float(rng.uniform(18.0, 32.0)))))
         out.append(
-            BatchInput(
-                bid,
-                f"{fac.code}-{med.code}-B1",
-                fac.id,
-                med.id,
-                qty,
-                0,
-                as_of_date + timedelta(days=int(rng.integers(70, 160))),
-                as_of_date - timedelta(days=20),
-            )
+            _make_batch(bid, fac, med, "B1", qty, int(rng.integers(70, 160)), 20, as_of_date)
         )
         bid += 1
-
     if (fac.id + med.id) % 11 == 0:
-        out.append(
-            BatchInput(
-                bid,
-                f"{fac.code}-{med.code}-EXP",
-                fac.id,
-                med.id,
-                max(5, int(round(est_daily * 3.0))),
-                0,
-                as_of_date - timedelta(days=5),
-                as_of_date - timedelta(days=120),
-            )
-        )
+        exp_qty = max(5, int(round(est_daily * 3.0)))
+        out.append(_make_batch(bid, fac, med, "EXP", exp_qty, -5, 120, as_of_date))
         bid += 1
     return out, bid

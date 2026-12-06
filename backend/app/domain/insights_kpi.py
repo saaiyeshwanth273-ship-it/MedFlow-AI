@@ -21,6 +21,14 @@ from app.domain.types import (
     TransferCandidate,
 )
 
+_PRIORITY_WEIGHTS: dict[RiskLevel, float] = {
+    RiskLevel.CRITICAL: 100.0,
+    RiskLevel.HIGH: 70.0,
+    RiskLevel.UNKNOWN: 50.0,
+    RiskLevel.MEDIUM: 30.0,
+    RiskLevel.LOW: 5.0,
+}
+
 
 @dataclass(frozen=True)
 class PersistedTransferSummary:
@@ -66,6 +74,36 @@ class DashboardKpis:
     risk_counts: dict[str, int]
 
 
+def _build_pair_insight(
+    fac: FacilityInput,
+    med: MedicineInput,
+    fc: ForecastResult,
+    risk: StockoutRiskResult,
+    lt: LeadTimeInput,
+    exp_units: int,
+    actions: list[RankedAction],
+    config: DomainConfig,
+) -> DecisionInsight:
+    evidence = build_stockout_evidence(
+        facility=fac,
+        medicine=med,
+        forecast=fc,
+        lead_time=lt,
+        risk=risk,
+        expiry_units_at_risk=exp_units,
+        ranked_actions=tuple(actions),
+        config=config,
+    )
+    score = (
+        _PRIORITY_WEIGHTS[risk.risk_level]
+        + (risk.stockout_probability or 0.0) * 20.0
+        + min(25.0, exp_units * 0.2)
+    )
+    return DecisionInsight(
+        fac.id, med.id, fac.name, med.generic_name, risk.risk_level, round(score, 2), evidence
+    )
+
+
 def build_ranked_insights(
     *,
     pairs: list[tuple[int, int]],
@@ -84,14 +122,6 @@ def build_ranked_insights(
     for tc in transfer_candidates:
         transfers_for_rec[(tc.to_facility_id, tc.medicine_id)].append(tc)
     proc_by_pair = {(p.facility_id, p.medicine_id): p for p in procurement_recs}
-
-    priority_weights = {
-        RiskLevel.CRITICAL: 100.0,
-        RiskLevel.HIGH: 70.0,
-        RiskLevel.UNKNOWN: 50.0,
-        RiskLevel.MEDIUM: 30.0,
-        RiskLevel.LOW: 5.0,
-    }
     insights: list[DecisionInsight] = []
     for pair in pairs:
         fid, mid = pair
@@ -99,32 +129,17 @@ def build_ranked_insights(
         exp_units = expiry_units_by_pair.get(pair, 0)
         if risk.risk_level == RiskLevel.LOW and exp_units == 0 and pair not in proc_by_pair:
             continue
-
         actions = _collect_ranked_actions(transfers_for_rec.get(pair, []), proc_by_pair.get(pair))
-        evidence = build_stockout_evidence(
-            facility=fac_map[fid],
-            medicine=med_map[mid],
-            forecast=forecasts[pair],
-            lead_time=lead_times[pair],
-            risk=risk,
-            expiry_units_at_risk=exp_units,
-            ranked_actions=tuple(actions),
-            config=config,
-        )
-        score = (
-            priority_weights[risk.risk_level]
-            + (risk.stockout_probability or 0.0) * 20.0
-            + min(25.0, exp_units * 0.2)
-        )
         insights.append(
-            DecisionInsight(
-                facility_id=fid,
-                medicine_id=mid,
-                facility_name=fac_map[fid].name,
-                medicine_name=med_map[mid].generic_name,
-                risk_level=risk.risk_level,
-                priority_score=round(score, 2),
-                evidence=evidence,
+            _build_pair_insight(
+                fac_map[fid],
+                med_map[mid],
+                forecasts[pair],
+                risk,
+                lead_times[pair],
+                exp_units,
+                actions,
+                config,
             )
         )
     insights.sort(key=lambda x: (-x.priority_score, x.facility_id, x.medicine_id))
@@ -143,19 +158,60 @@ def _collect_ranked_actions(
         for act in group:
             actions.append(
                 RankedAction(
-                    rank=rank,
-                    action_type=act.action_type,
-                    summary=act.summary,
-                    risk_before=act.risk_before,
-                    risk_after=act.risk_after,
-                    stockout_prob_before=act.stockout_prob_before,
-                    stockout_prob_after=act.stockout_prob_after,
-                    expiry_units_saved=act.expiry_units_saved,
-                    wastage_cost_saved=act.wastage_cost_saved,
+                    rank,
+                    act.action_type,
+                    act.summary,
+                    act.risk_before,
+                    act.risk_after,
+                    act.stockout_prob_before,
+                    act.stockout_prob_after,
+                    act.expiry_units_saved,
+                    act.wastage_cost_saved,
                 )
             )
             rank += 1
     return actions
+
+
+def _is_prevented(risk_before: RiskLevel, risk_after: RiskLevel) -> bool:
+    return risk_before in (RiskLevel.CRITICAL, RiskLevel.HIGH) and risk_after in (
+        RiskLevel.MEDIUM,
+        RiskLevel.LOW,
+    )
+
+
+def _compute_potential_savings(
+    proposed_persisted: list[PersistedTransferSummary],
+    transfer_candidates: list[TransferCandidate],
+    med_map: dict[int, MedicineInput],
+) -> tuple[int, float, int]:
+    if proposed_persisted:
+        units = sum(t.expiry_units_rescued for t in proposed_persisted)
+        cost = round(sum(t.expiry_units_rescued * t.unit_cost for t in proposed_persisted), 2)
+        prev = len(
+            {
+                (t.to_facility_id, t.medicine_id)
+                for t in proposed_persisted
+                if _is_prevented(t.risk_before, t.risk_after)
+            }
+        )
+        return units, cost, prev
+    units = sum(tc.expiry_units_rescued for tc in transfer_candidates)
+    cost = round(
+        sum(
+            tc.expiry_units_rescued * med_map[tc.medicine_id].unit_cost
+            for tc in transfer_candidates
+        ),
+        2,
+    )
+    prev = len(
+        {
+            (tc.to_facility_id, tc.medicine_id)
+            for tc in transfer_candidates
+            if _is_prevented(tc.risk_before, tc.risk_after)
+        }
+    )
+    return units, cost, prev
 
 
 def aggregate_kpis(
@@ -170,46 +226,17 @@ def aggregate_kpis(
     counts: dict[str, int] = {lvl.value: 0 for lvl in RiskLevel}
     for r in stockout_risks.values():
         counts[r.risk_level.value] += 1
-
     usable_exp = [e for e in expiry_results if e.days_to_expiry > 0]
     realized = [t for t in persisted_transfers if t.status in ("APPROVED", "COMPLETED")]
-    prevented_pairs = {
+    prevented = {
         (t.to_facility_id, t.medicine_id)
         for t in realized
-        if t.risk_before in (RiskLevel.CRITICAL, RiskLevel.HIGH)
-        and t.risk_after in (RiskLevel.MEDIUM, RiskLevel.LOW)
+        if _is_prevented(t.risk_before, t.risk_after)
     }
-
-    proposed_persisted = [t for t in persisted_transfers if t.status == "PROPOSED"]
-    if proposed_persisted:
-        pot_units = sum(t.expiry_units_rescued for t in proposed_persisted)
-        pot_cost = round(sum(t.expiry_units_rescued * t.unit_cost for t in proposed_persisted), 2)
-        pot_prevented = len(
-            {
-                (t.to_facility_id, t.medicine_id)
-                for t in proposed_persisted
-                if t.risk_before in (RiskLevel.CRITICAL, RiskLevel.HIGH)
-                and t.risk_after in (RiskLevel.MEDIUM, RiskLevel.LOW)
-            }
-        )
-    else:
-        pot_units = sum(tc.expiry_units_rescued for tc in transfer_candidates)
-        pot_cost = round(
-            sum(
-                tc.expiry_units_rescued * med_map[tc.medicine_id].unit_cost
-                for tc in transfer_candidates
-            ),
-            2,
-        )
-        pot_prevented = len(
-            {
-                (tc.to_facility_id, tc.medicine_id)
-                for tc in transfer_candidates
-                if tc.risk_before in (RiskLevel.CRITICAL, RiskLevel.HIGH)
-                and tc.risk_after in (RiskLevel.MEDIUM, RiskLevel.LOW)
-            }
-        )
-
+    proposed = [t for t in persisted_transfers if t.status == "PROPOSED"]
+    pot_units, pot_cost, pot_prev = _compute_potential_savings(
+        proposed, transfer_candidates, med_map
+    )
     return DashboardKpis(
         medicines_at_risk=counts[RiskLevel.CRITICAL.value] + counts[RiskLevel.HIGH.value],
         unknown_risk_items=counts[RiskLevel.UNKNOWN.value],
@@ -219,7 +246,7 @@ def aggregate_kpis(
         wastage_avoided_cost=round(sum(t.expiry_units_rescued * t.unit_cost for t in realized), 2),
         potential_wastage_avoided_units=pot_units,
         potential_wastage_avoided_cost=pot_cost,
-        stockouts_prevented=len(prevented_pairs),
-        potential_stockouts_prevented=pot_prevented,
+        stockouts_prevented=len(prevented),
+        potential_stockouts_prevented=pot_prev,
         risk_counts=counts,
     )

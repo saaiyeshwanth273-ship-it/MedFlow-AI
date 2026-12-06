@@ -42,6 +42,12 @@ ignore_missing_imports = true
 testpaths = ["../tests"]
 pythonpath = [".", ".."]
 addopts = "-q --strict-markers"
+filterwarnings = [
+    "error",
+    # Upstream Starlette 1.10.0 deprecates httpx inside starlette.testclient (emitted at
+    # fastapi.testclient:1 via stacklevel=2); FastAPI 0.165.2 still uses httpx 0.29.x.
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated:Warning:fastapi\\.testclient",
+]
 markers = [
     "unit: pure domain unit tests",
     "property: Hypothesis property-based tests",

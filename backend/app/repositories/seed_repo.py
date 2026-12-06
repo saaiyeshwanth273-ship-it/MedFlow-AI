@@ -19,32 +19,26 @@ from app.db.models import (
 from app.domain.simulator import SimulatedScenarioData
 
 
-def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]:
-    """Replace one scenario's inventory, history, and proposals deterministically."""
-    sc = data.scenario_key
-    db.execute(delete(TransferProposal).where(TransferProposal.scenario_key == sc))
-    db.execute(delete(ProcurementProposal).where(ProcurementProposal.scenario_key == sc))
-    db.execute(delete(ConsumptionRecord).where(ConsumptionRecord.scenario_key == sc))
-    db.execute(delete(StockBatch).where(StockBatch.scenario_key == sc))
-    db.execute(delete(SupplierLeadTime).where(SupplierLeadTime.scenario_key == sc))
-    db.execute(delete(FacilityDistance).where(FacilityDistance.scenario_key == sc))
-    db.execute(delete(Facility).where(Facility.scenario_key == sc))
-    db.execute(delete(SimulationMetadata).where(SimulationMetadata.scenario_key == sc))
+def _clear_scenario(db: Session, sc: str) -> None:
+    for model in (
+        TransferProposal,
+        ProcurementProposal,
+        ConsumptionRecord,
+        StockBatch,
+        SupplierLeadTime,
+        FacilityDistance,
+        Facility,
+        SimulationMetadata,
+    ):
+        db.execute(delete(model).where(model.scenario_key == sc))
     db.flush()
 
-    db.add(
-        SimulationMetadata(
-            scenario_key=sc,
-            as_of_date=data.as_of_date,
-            seed_value=data.seed_value,
-            data_version=1,
-        )
-    )
 
-    existing_meds = {m.code: m.id for m in db.execute(select(Medicine)).scalars().all()}
+def _upsert_medicines(db: Session, data: SimulatedScenarioData) -> dict[int, int]:
+    existing = {m.code: m.id for m in db.execute(select(Medicine)).scalars().all()}
     med_id_map: dict[int, int] = {}
     for med in data.medicines:
-        if med.code not in existing_meds:
+        if med.code not in existing:
             orm_med = Medicine(
                 code=med.code,
                 generic_name=med.generic_name,
@@ -58,14 +52,19 @@ def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]
             )
             db.add(orm_med)
             db.flush()
-            existing_meds[med.code] = orm_med.id
-        med_id_map[med.id] = existing_meds[med.code]
+            existing[med.code] = orm_med.id
+        med_id_map[med.id] = existing[med.code]
+    return med_id_map
 
+
+def _insert_facilities(
+    db: Session, data: SimulatedScenarioData
+) -> tuple[dict[int, int], dict[str, int]]:
     fac_id_map: dict[int, int] = {}
     fac_code_to_id: dict[str, int] = {}
     for fac in data.facilities:
         orm_fac = Facility(
-            scenario_key=sc,
+            scenario_key=data.scenario_key,
             code=fac.code,
             name=fac.name,
             facility_type=fac.facility_type,
@@ -79,7 +78,16 @@ def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]
         db.flush()
         fac_id_map[fac.id] = orm_fac.id
         fac_code_to_id[fac.code] = orm_fac.id
+    return fac_id_map, fac_code_to_id
 
+
+def _insert_batches_and_consumption(
+    db: Session,
+    data: SimulatedScenarioData,
+    fac_id_map: dict[int, int],
+    med_id_map: dict[int, int],
+) -> None:
+    sc = data.scenario_key
     db.add_all(
         [
             StockBatch(
@@ -108,6 +116,15 @@ def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]
     ]
     if cons_dicts:
         db.execute(insert(ConsumptionRecord), cons_dicts)
+
+
+def _insert_lead_times_and_distances(
+    db: Session,
+    data: SimulatedScenarioData,
+    fac_id_map: dict[int, int],
+    med_id_map: dict[int, int],
+) -> None:
+    sc = data.scenario_key
     db.add_all(
         [
             SupplierLeadTime(
@@ -128,11 +145,28 @@ def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]
                 scenario_key=sc,
                 from_facility_id=fac_id_map[src],
                 to_facility_id=fac_id_map[dst],
-                distance_km=dist_km,
-                transit_hours=transit_h,
+                distance_km=dkm,
+                transit_hours=th,
             )
-            for (src, dst), (dist_km, transit_h) in data.distances.items()
+            for (src, dst), (dkm, th) in data.distances.items()
         ]
     )
+
+
+def persist_scenario(db: Session, data: SimulatedScenarioData) -> dict[str, int]:
+    """Replace one scenario's inventory, history, and proposals deterministically."""
+    _clear_scenario(db, data.scenario_key)
+    db.add(
+        SimulationMetadata(
+            scenario_key=data.scenario_key,
+            as_of_date=data.as_of_date,
+            seed_value=data.seed_value,
+            data_version=1,
+        )
+    )
+    med_id_map = _upsert_medicines(db, data)
+    fac_id_map, fac_code_to_id = _insert_facilities(db, data)
+    _insert_batches_and_consumption(db, data, fac_id_map, med_id_map)
+    _insert_lead_times_and_distances(db, data, fac_id_map, med_id_map)
     db.flush()
     return fac_code_to_id

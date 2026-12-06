@@ -44,7 +44,6 @@ def forecast_all_series(
     """Forecast all facility-medicine series, batch-vectorising Holt-Winters by length."""
     seasonal_groups: dict[int, list[PreparedSeries]] = defaultdict(list)
     results: dict[tuple[int, int], ForecastResult] = {}
-
     for pair in pairs:
         prep = prepare_daily_series(
             facility_id=pair[0],
@@ -68,7 +67,6 @@ def forecast_all_series(
             seasonal_groups[int(prep.imputed_values.size)].append(prep)
         else:
             results[pair] = forecast_ewma(prep, rng, config)
-
     for group in seasonal_groups.values():
         for item in _forecast_holt_winters_batch(group, rng, config):
             results[(item.facility_id, item.medicine_id)] = item
@@ -83,18 +81,14 @@ def _forecast_holt_winters_batch(
     """Fit damped-trend additive Holt-Winters across all equal-length series simultaneously."""
     y_mat = np.stack([p.imputed_values for p in group], axis=0)
     n_series, t_len = y_mat.shape
-    m = config.season_period_days
-    n_grid = len(_HW_GRID)
-
+    m, n_grid = config.season_period_days, len(_HW_GRID)
     l_init = np.mean(y_mat[:, :m], axis=1)
     b_init = np.clip((np.mean(y_mat[:, m : 2 * m], axis=1) - l_init) / float(m), -5.0, 5.0)
     s_init = y_mat[:, :m] - l_init[:, None]
-
     level = np.broadcast_to(l_init[:, None], (n_series, n_grid)).copy()
     trend = np.broadcast_to(b_init[:, None], (n_series, n_grid)).copy()
     season = np.broadcast_to(s_init[:, None, :], (n_series, n_grid, m)).copy()
     sse = np.zeros((n_series, n_grid), dtype=np.float64)
-
     for t in range(t_len):
         s_idx = t % m
         s_cur = season[:, :, s_idx]
@@ -108,9 +102,40 @@ def _forecast_holt_winters_batch(
             _GAMMA_VEC * (y_mat[:, t : t + 1] - new_level) + (1.0 - _GAMMA_VEC) * s_cur
         )
         level, trend = new_level, new_trend
-
     best_idx = np.argmin(sse, axis=1)
     return _project_best_hw(group, y_mat, l_init, b_init, s_init, best_idx, rng, config)
+
+
+def _refit_selected_hw(
+    y_mat: NDArray[np.float64],
+    l_init: NDArray[np.float64],
+    b_init: NDArray[np.float64],
+    s_init: NDArray[np.float64],
+    best_idx: NDArray[np.intp],
+    period: int,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]:
+    n_series, t_len = y_mat.shape
+    alpha = np.array([_HW_GRID[int(i)][0] for i in best_idx], dtype=np.float64)
+    beta = np.array([_HW_GRID[int(i)][1] for i in best_idx], dtype=np.float64)
+    gamma = np.array([_HW_GRID[int(i)][2] for i in best_idx], dtype=np.float64)
+    phi = np.array([_HW_GRID[int(i)][3] for i in best_idx], dtype=np.float64)
+    level, trend, season = l_init.copy(), b_init.copy(), s_init.copy()
+    residuals = np.zeros((n_series, t_len), dtype=np.float64)
+    for t in range(t_len):
+        s_idx = t % period
+        s_cur = season[:, s_idx]
+        residuals[:, t] = y_mat[:, t] - (level + phi * trend + s_cur)
+        new_level = alpha * (y_mat[:, t] - s_cur) + (1.0 - alpha) * (level + phi * trend)
+        new_trend = beta * (new_level - level) + (1.0 - beta) * phi * trend
+        season[:, s_idx] = gamma * (y_mat[:, t] - new_level) + (1.0 - gamma) * s_cur
+        level, trend = new_level, new_trend
+    return level, trend, season, phi, residuals
 
 
 def _project_best_hw(
@@ -123,24 +148,11 @@ def _project_best_hw(
     rng: np.random.Generator,
     config: DomainConfig,
 ) -> list[ForecastResult]:
-    n_series, t_len = y_mat.shape
+    t_len = y_mat.shape[1]
     m, horizon = config.season_period_days, config.analysis_horizon_days
-    alpha = np.array([_HW_GRID[int(i)][0] for i in best_idx], dtype=np.float64)
-    beta = np.array([_HW_GRID[int(i)][1] for i in best_idx], dtype=np.float64)
-    gamma = np.array([_HW_GRID[int(i)][2] for i in best_idx], dtype=np.float64)
-    phi = np.array([_HW_GRID[int(i)][3] for i in best_idx], dtype=np.float64)
-
-    level, trend, season = l_init.copy(), b_init.copy(), s_init.copy()
-    residuals = np.zeros((n_series, t_len), dtype=np.float64)
-    for t in range(t_len):
-        s_idx = t % m
-        s_cur = season[:, s_idx]
-        residuals[:, t] = y_mat[:, t] - (level + phi * trend + s_cur)
-        new_level = alpha * (y_mat[:, t] - s_cur) + (1.0 - alpha) * (level + phi * trend)
-        new_trend = beta * (new_level - level) + (1.0 - beta) * phi * trend
-        season[:, s_idx] = gamma * (y_mat[:, t] - new_level) + (1.0 - gamma) * s_cur
-        level, trend = new_level, new_trend
-
+    level, trend, season, phi, residuals = _refit_selected_hw(
+        y_mat, l_init, b_init, s_init, best_idx, m
+    )
     steps = np.arange(1, horizon + 1, dtype=np.float64)[None, :]
     phi_col = phi[:, None]
     damped_sum = phi_col * (1.0 - np.power(phi_col, steps)) / (1.0 - phi_col)
@@ -148,7 +160,6 @@ def _project_best_hw(
     point_mat = np.maximum(
         0.0, level[:, None] + trend[:, None] * damped_sum + season[:, season_idx]
     )
-
     return [
         build_result_from_paths(
             prep=prep,

@@ -12,12 +12,35 @@ from app.api.deps import (
     get_db,
     require_csrf,
 )
+from app.core.config import Settings
 from app.db.models import User
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.auth import AuthMeResponse, LoginRequest, UserProfileResponse
 from app.services.auth_service import authenticate_user, revoke_user_session
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _set_auth_cookies(response: Response, cfg: Settings, jwt_token: str, csrf_token: str) -> None:
+    max_age = cfg.jwt_access_ttl_minutes * 60
+    response.set_cookie(
+        key=cfg.cookie_access_name,
+        value=jwt_token,
+        httponly=True,
+        secure=cfg.cookie_secure,
+        samesite="strict",
+        max_age=max_age,
+        path="/",
+    )
+    response.set_cookie(
+        key=cfg.cookie_csrf_name,
+        value=csrf_token,
+        httponly=False,
+        secure=cfg.cookie_secure,
+        samesite="strict",
+        max_age=max_age,
+        path="/",
+    )
 
 
 @router.post("/login", response_model=UserProfileResponse)
@@ -38,25 +61,7 @@ def login(
         settings=cfg,
         limiter=container.rate_limiter,
     )
-    max_age = cfg.jwt_access_ttl_minutes * 60
-    response.set_cookie(
-        key=cfg.cookie_access_name,
-        value=jwt_token,
-        httponly=True,
-        secure=cfg.cookie_secure,
-        samesite="strict",
-        max_age=max_age,
-        path="/",
-    )
-    response.set_cookie(
-        key=cfg.cookie_csrf_name,
-        value=csrf_token,
-        httponly=False,
-        secure=cfg.cookie_secure,
-        samesite="strict",
-        max_age=max_age,
-        path="/",
-    )
+    _set_auth_cookies(response, cfg, jwt_token, csrf_token)
     return UserProfileResponse(
         id=user.id,
         username=user.username,

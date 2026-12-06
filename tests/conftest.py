@@ -53,8 +53,11 @@ def client(seeded_env: tuple[Settings, Path]) -> Generator[TestClient, None, Non
     """Yield an isolated FastAPI TestClient wired to the seeded SQLite database."""
     cfg, _ = seeded_env
     app = create_app(cfg)
-    with TestClient(app) as test_client:
-        yield test_client
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.state.container.engine.dispose()
 
 
 def login_client(test_client: TestClient, username: str) -> dict[str, str]:

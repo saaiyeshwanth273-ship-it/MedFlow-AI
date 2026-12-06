@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-import math
-from datetime import timedelta
-
-import numpy as np
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
-from app.db.models import TransferProposal, User
+from app.db.models import StockBatch, TransferProposal, User
 from app.domain.config import DEFAULT_DOMAIN_CONFIG
-from app.domain.depletion import evaluate_stockout_risk
-from app.domain.explainer import build_transfer_evidence
-from app.domain.redistribution import compute_proposal_expiry_date, validate_transfer_constraints
-from app.domain.types import BatchInput
+from app.domain.redistribution import validate_transfer_constraints
+from app.domain.types import TransferCandidate
 from app.repositories.inventory_repo import InventoryRepository
 from app.repositories.proposal_repo import ProposalRepository
 from app.repositories.user_repo import UserRepository
@@ -31,6 +25,7 @@ from app.services.redistribution_decisions import (
     complete_transfer_proposal,
     reject_transfer_proposal,
 )
+from app.services.redistribution_human import build_human_proposal_row
 from app.services.serializers import serialize_evidence_json, serialize_transfer_proposals
 
 __all__ = [
@@ -42,30 +37,44 @@ __all__ = [
 ]
 
 
-def generate_optimizer_proposals(
+def _candidate_to_orm(
+    scenario_key: str, cand: TransferCandidate, system_actor_id: int
+) -> TransferProposal:
+    return TransferProposal(
+        scenario_key=scenario_key,
+        from_facility_id=cand.from_facility_id,
+        to_facility_id=cand.to_facility_id,
+        medicine_id=cand.medicine_id,
+        batch_id=cand.batch_id,
+        quantity=cand.quantity,
+        distance_km=cand.distance_km,
+        eta_hours=cand.eta_hours,
+        remaining_shelf_life_on_arrival_days=cand.remaining_shelf_life_on_arrival_days,
+        estimated_cost=cand.estimated_cost,
+        risk_before=cand.risk_before.value,
+        risk_after=cand.risk_after.value,
+        stockout_prob_before=cand.stockout_prob_before,
+        stockout_prob_after=cand.stockout_prob_after,
+        expiry_units_rescued=cand.expiry_units_rescued,
+        status="PROPOSED",
+        proposal_source="OPTIMIZER",
+        expires_on_date=cand.expires_on_date,
+        requested_by_user_id=system_actor_id,
+        explanation_json=serialize_evidence_json(cand.evidence),
+    )
+
+
+def _persist_new_candidates(
     db: Session,
-    *,
     scenario_key: str,
+    candidates: list[TransferCandidate],
     actor: User,
-    analytics: AnalyticsService,
-) -> GenerateProposalsResponse:
-    """Run optimizer, deduplicate against active proposals, and attribute to system_optimizer."""
-    inv_repo, prop_repo = InventoryRepository(db), ProposalRepository(db)
-    meta = inv_repo.get_metadata(scenario_key)
-    expired_swept = prop_repo.sweep_expired_transfers(scenario_key, meta.as_of_date)
-
-    analysis = analytics.get_analysis(db, scenario_key)
-    system_actor = UserRepository(db).get_system_actor()
-    if system_actor is None:
-        raise ConflictError(
-            "System optimizer actor is missing; re-run seed.", code="SYSTEM_MISSING"
-        )
-
-    existing_keys = prop_repo.active_transfer_keys(scenario_key)
+    system_actor_id: int,
+    existing_keys: set[tuple[int, int, int, int]],
+) -> tuple[list[TransferProposal], int]:
     created_rows: list[TransferProposal] = []
     skipped = 0
-
-    for cand in analysis.snapshot.transfer_candidates:
+    for cand in candidates:
         if actor.role == "facility_manager" and actor.facility_id not in (
             cand.from_facility_id,
             cand.to_facility_id,
@@ -76,36 +85,42 @@ def generate_optimizer_proposals(
             skipped += 1
             continue
         existing_keys.add(key)
-        row = TransferProposal(
-            scenario_key=scenario_key,
-            from_facility_id=cand.from_facility_id,
-            to_facility_id=cand.to_facility_id,
-            medicine_id=cand.medicine_id,
-            batch_id=cand.batch_id,
-            quantity=cand.quantity,
-            distance_km=cand.distance_km,
-            eta_hours=cand.eta_hours,
-            remaining_shelf_life_on_arrival_days=cand.remaining_shelf_life_on_arrival_days,
-            estimated_cost=cand.estimated_cost,
-            risk_before=cand.risk_before.value,
-            risk_after=cand.risk_after.value,
-            stockout_prob_before=cand.stockout_prob_before,
-            stockout_prob_after=cand.stockout_prob_after,
-            expiry_units_rescued=cand.expiry_units_rescued,
-            status="PROPOSED",
-            proposal_source="OPTIMIZER",
-            expires_on_date=cand.expires_on_date,
-            requested_by_user_id=system_actor.id,
-            explanation_json=serialize_evidence_json(cand.evidence),
-        )
+        row = _candidate_to_orm(scenario_key, cand, system_actor_id)
         db.add(row)
         created_rows.append(row)
+    return created_rows, skipped
 
+
+def generate_optimizer_proposals(
+    db: Session,
+    *,
+    scenario_key: str,
+    actor: User,
+    analytics: AnalyticsService,
+) -> GenerateProposalsResponse:
+    """Run optimizer, deduplicate against active proposals, and attribute to system_optimizer."""
+    inv_repo, prop_repo = InventoryRepository(db), ProposalRepository(db)
+    expired_swept = prop_repo.sweep_expired_transfers(
+        scenario_key, inv_repo.get_metadata(scenario_key).as_of_date
+    )
+    analysis = analytics.get_analysis(db, scenario_key)
+    system_actor = UserRepository(db).get_system_actor()
+    if system_actor is None:
+        raise ConflictError(
+            "System optimizer actor is missing; re-run seed.", code="SYSTEM_MISSING"
+        )
+    created_rows, skipped = _persist_new_candidates(
+        db,
+        scenario_key,
+        analysis.snapshot.transfer_candidates,
+        actor,
+        system_actor.id,
+        prop_repo.active_transfer_keys(scenario_key),
+    )
     db.flush()
     if created_rows or expired_swept:
         inv_repo.bump_data_version(scenario_key)
         analytics.invalidate(scenario_key)
-
     record_audit_event(
         db,
         actor=actor,
@@ -124,14 +139,7 @@ def generate_optimizer_proposals(
     )
 
 
-def create_human_transfer_proposal(
-    db: Session,
-    *,
-    req: CreateHumanTransferRequest,
-    actor: User,
-    analytics: AnalyticsService,
-) -> TransferProposalResponse:
-    """Create a HUMAN-sourced transfer proposal subject to BOLA, constraints, & no self-approval."""
+def _check_human_transfer_bola(db: Session, req: CreateHumanTransferRequest, actor: User) -> None:
     if actor.role == "facility_manager" and actor.facility_id not in (
         req.from_facility_id,
         req.to_facility_id,
@@ -148,7 +156,10 @@ def create_human_transfer_proposal(
         db.commit()
         raise AuthorizationError("Facility managers may only create proposals for their facility.")
 
-    inv_repo = InventoryRepository(db)
+
+def _fetch_verified_donor_batch(
+    inv_repo: InventoryRepository, req: CreateHumanTransferRequest
+) -> StockBatch:
     batch_orm = inv_repo.get_batch_by_id(req.batch_id)
     if (
         batch_orm is None
@@ -159,7 +170,20 @@ def create_human_transfer_proposal(
         raise NotFoundError(
             "Specified donor stock batch does not exist for this facility/medicine."
         )
+    return batch_orm
 
+
+def create_human_transfer_proposal(
+    db: Session,
+    *,
+    req: CreateHumanTransferRequest,
+    actor: User,
+    analytics: AnalyticsService,
+) -> TransferProposalResponse:
+    """Create a HUMAN-sourced transfer proposal subject to BOLA, constraints, & no self-approval."""
+    _check_human_transfer_bola(db, req, actor)
+    inv_repo = InventoryRepository(db)
+    batch_orm = _fetch_verified_donor_batch(inv_repo, req)
     analytics.invalidate(req.scenario)
     analysis = analytics.get_analysis(db, req.scenario)
     ctx = build_live_transfer_context(
@@ -177,86 +201,7 @@ def create_human_transfer_proposal(
             f"Transfer violates hard constraints: {', '.join(violations)}",
             code="CONSTRAINT_VIOLATION",
         )
-
-    cfg = DEFAULT_DOMAIN_CONFIG
-    arrival_date = analysis.loaded.as_of_date + timedelta(
-        days=max(1, int(math.ceil(ctx.transit_hours / 24.0 + cfg.dispatch_buffer_days)))
-    )
-    rec_lt = analysis.loaded.lead_times[(req.to_facility_id, req.medicine_id)]
-    after_risk = evaluate_stockout_risk(
-        forecast=ctx.receiver_forecast,
-        batches=[
-            *ctx.receiver_existing_batches,
-            BatchInput(
-                -999,
-                f"INBOUND-{batch_orm.batch_code}",
-                req.to_facility_id,
-                req.medicine_id,
-                req.quantity,
-                0,
-                batch_orm.expiry_date,
-                arrival_date,
-            ),
-        ],
-        lead_time=rec_lt,
-        medicine=ctx.medicine,
-        as_of_date=analysis.loaded.as_of_date,
-        rng=np.random.default_rng(analysis.loaded.seed_value + req.to_facility_id * 1000),
-        config=cfg,
-    )
-    exp_at_risk = {e.batch_id: e.units_at_risk for e in analysis.snapshot.expiry_results}.get(
-        batch_orm.id, 0
-    )
-    exp_saved = min(req.quantity, exp_at_risk)
-    est_cost = round(
-        ctx.distance_km * cfg.transfer_cost_per_km
-        + req.quantity * cfg.transfer_handling_cost_per_unit,
-        2,
-    )
-    evidence = build_transfer_evidence(
-        donor=ctx.donor,
-        receiver=ctx.receiver,
-        medicine=ctx.medicine,
-        batch_code=batch_orm.batch_code,
-        quantity=req.quantity,
-        distance_km=ctx.distance_km,
-        eta_hours=ctx.transit_hours,
-        receiver_forecast=ctx.receiver_forecast,
-        receiver_lead_time=rec_lt,
-        risk_before=ctx.receiver_risk,
-        risk_after=after_risk,
-        expiry_units_at_risk=exp_at_risk,
-        expiry_units_saved=exp_saved,
-        config=cfg,
-    )
-    row = TransferProposal(
-        scenario_key=req.scenario,
-        from_facility_id=req.from_facility_id,
-        to_facility_id=req.to_facility_id,
-        medicine_id=req.medicine_id,
-        batch_id=req.batch_id,
-        quantity=req.quantity,
-        distance_km=round(ctx.distance_km, 2),
-        eta_hours=round(ctx.transit_hours, 2),
-        remaining_shelf_life_on_arrival_days=(batch_orm.expiry_date - arrival_date).days,
-        estimated_cost=est_cost,
-        risk_before=ctx.receiver_risk.risk_level.value,
-        risk_after=after_risk.risk_level.value,
-        stockout_prob_before=ctx.receiver_risk.stockout_probability or 0.0,
-        stockout_prob_after=after_risk.stockout_probability or 0.0,
-        expiry_units_rescued=exp_saved,
-        status="PROPOSED",
-        proposal_source="HUMAN",
-        expires_on_date=compute_proposal_expiry_date(
-            as_of_date=analysis.loaded.as_of_date,
-            receiver_risk=ctx.receiver_risk,
-            transit_hours=ctx.transit_hours,
-            batch_expiry_date=batch_orm.expiry_date,
-            config=cfg,
-        ),
-        requested_by_user_id=actor.id,
-        explanation_json=serialize_evidence_json(evidence),
-    )
+    row = build_human_proposal_row(req, actor, analysis, batch_orm, ctx)
     db.add(row)
     db.flush()
     inv_repo.bump_data_version(req.scenario)

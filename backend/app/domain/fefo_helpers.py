@@ -63,6 +63,24 @@ def usable_batches_fefo(
     return usable, expired_units
 
 
+def _consume_slots_for_day(
+    slots: list[tuple[int, float, bool]], day: int, need: float
+) -> tuple[list[tuple[int, float, bool]], float]:
+    updated: list[tuple[int, float, bool]] = []
+    consumed_incoming = 0.0
+    for exp_d, qty, is_inc in slots:
+        if exp_d < day or qty <= 0.0:
+            continue
+        take = min(qty, need)
+        qty -= take
+        need -= take
+        if is_inc:
+            consumed_incoming += take
+        if qty > 1e-9:
+            updated.append((exp_d, qty, is_inc))
+    return updated, consumed_incoming
+
+
 def simulate_receiver_consumable_before_expiry(
     *,
     existing_batches: list[BatchInput],
@@ -79,35 +97,21 @@ def simulate_receiver_consumable_before_expiry(
     expiry_day = (incoming_expiry_date - as_of_date).days
     if expiry_day <= arrival_day:
         return 0
-
     usable_existing, _ = usable_batches_fefo(existing_batches, as_of_date)
     slots: list[tuple[int, float, bool]] = [
         ((b.expiry_date - as_of_date).days, float(b.available_quantity), False)
         for b in usable_existing
     ]
     tail_rate = float(np.mean(daily_p50[-7:])) if daily_p50 else 0.0
-    consumed_incoming = 0.0
-    inserted = False
-
+    consumed_incoming, inserted = 0.0, False
     for day in range(1, expiry_day + 1):
         if not inserted and day > arrival_day:
             slots.append((expiry_day, float(incoming_qty), True))
             slots.sort(key=lambda s: (s[0], 1 if s[2] else 0))
             inserted = True
         need = daily_p50[day - 1] if day <= len(daily_p50) else tail_rate
-        updated: list[tuple[int, float, bool]] = []
-        for exp_d, qty, is_inc in slots:
-            if exp_d < day or qty <= 0.0:
-                continue
-            take = min(qty, need)
-            qty -= take
-            need -= take
-            if is_inc:
-                consumed_incoming += take
-            if qty > 1e-9:
-                updated.append((exp_d, qty, is_inc))
-        slots = updated
-
+        slots, inc_taken = _consume_slots_for_day(slots, day, need)
+        consumed_incoming += inc_taken
     return min(incoming_qty, int(math.floor(consumed_incoming + 1e-6)))
 
 

@@ -138,6 +138,52 @@ def _validate_lead_times(
             raise DomainValidationError(f"Invalid lead-time parameters for ({fac_id}, {med_id}).")
 
 
+def _build_calendar_grid(
+    by_date: dict[date, float], as_of_date: date
+) -> tuple[date, NDArray[np.float64], dict[int, list[float]]]:
+    start_date = min(by_date)
+    total_span = (as_of_date - start_date).days + 1
+    raw = np.full(total_span, np.nan, dtype=np.float64)
+    weekday_buckets: dict[int, list[float]] = defaultdict(list)
+    for offset in range(total_span):
+        day = start_date + timedelta(days=offset)
+        val = by_date.get(day)
+        if val is not None:
+            raw[offset] = val
+            weekday_buckets[day.weekday()].append(val)
+    return start_date, raw, weekday_buckets
+
+
+def _impute_missing_days(
+    raw: NDArray[np.float64],
+    observed_vals: NDArray[np.float64],
+    start_date: date,
+    weekday_buckets: dict[int, list[float]],
+    is_intermittent: bool,
+    config: DomainConfig,
+) -> tuple[NDArray[np.float64], list[str]]:
+    imputed = raw.copy()
+    total_span = raw.size
+    missing_days = int(total_span - observed_vals.size)
+    extra_flags: list[str] = []
+    if missing_days == 0:
+        return imputed, extra_flags
+    if is_intermittent:
+        extra_flags.append("MISSING_DAYS_SKIPPED_INTERMITTENT")
+        imputed[np.isnan(imputed)] = 0.0
+    else:
+        extra_flags.append("MISSING_DAYS_IMPUTED")
+        overall_median = float(np.median(observed_vals))
+        for offset in range(total_span):
+            if np.isnan(imputed[offset]):
+                wd = (start_date + timedelta(days=offset)).weekday()
+                bucket = weekday_buckets.get(wd)
+                imputed[offset] = float(np.median(bucket)) if bucket else overall_median
+    if missing_days / total_span > config.high_missing_ratio_threshold:
+        extra_flags.append("HIGH_MISSING_DATA")
+    return imputed, extra_flags
+
+
 def prepare_daily_series(
     *,
     facility_id: int,
@@ -147,80 +193,37 @@ def prepare_daily_series(
     config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
 ) -> PreparedSeries:
     """Align consumption records to a daily grid and apply explicit missing-day rules."""
-    earliest_allowed = as_of_date - timedelta(days=config.history_lookback_days - 1)
-    by_date: dict[date, float] = {
+    earliest = as_of_date - timedelta(days=config.history_lookback_days - 1)
+    by_date = {
         pt.consumption_date: float(pt.quantity_consumed)
         for pt in points
-        if earliest_allowed <= pt.consumption_date <= as_of_date
+        if earliest <= pt.consumption_date <= as_of_date
     }
-
     if not by_date:
         empty = np.array([], dtype=np.float64)
         return PreparedSeries(
-            facility_id=facility_id,
-            medicine_id=medicine_id,
-            raw_with_nans=empty,
-            imputed_values=empty,
-            observed_days=0,
-            missing_days=0,
-            zero_ratio=1.0,
-            nonzero_days=0,
-            flags=("INSUFFICIENT_HISTORY",),
+            facility_id, medicine_id, empty, empty, 0, 0, 1.0, 0, ("INSUFFICIENT_HISTORY",)
         )
-
-    start_date = min(by_date)
-    total_span = (as_of_date - start_date).days + 1
-    raw = np.full(total_span, np.nan, dtype=np.float64)
-    weekday_buckets: dict[int, list[float]] = defaultdict(list)
-
-    for offset in range(total_span):
-        day = start_date + timedelta(days=offset)
-        val = by_date.get(day)
-        if val is not None:
-            raw[offset] = val
-            weekday_buckets[day.weekday()].append(val)
-
-    observed_mask = ~np.isnan(raw)
-    observed_vals = raw[observed_mask]
-    observed_days = int(observed_vals.size)
-    missing_days = int(total_span - observed_days)
-    nonzero_days = int(np.sum(observed_vals > 0.0))
-    zero_ratio = float(np.mean(observed_vals == 0.0)) if observed_days > 0 else 1.0
-
-    flags: list[str] = []
-    if observed_days < config.min_history_days:
-        flags.append("INSUFFICIENT_HISTORY")
-
-    is_intermittent = zero_ratio >= config.intermittent_zero_ratio
-    if is_intermittent and observed_days >= config.min_history_days:
-        flags.append("INTERMITTENT_DEMAND")
-
-    imputed = raw.copy()
-    if missing_days > 0:
-        if is_intermittent:
-            # Preserve NaN in raw_with_nans for Croston-SBA; fill imputed array with 0 for fallback.
-            flags.append("MISSING_DAYS_SKIPPED_INTERMITTENT")
-            imputed[np.isnan(imputed)] = 0.0
-        else:
-            # Continuous demand: impute missing slots with same-weekday observed median.
-            flags.append("MISSING_DAYS_IMPUTED")
-            overall_median = float(np.median(observed_vals))
-            for offset in range(total_span):
-                if np.isnan(imputed[offset]):
-                    wd = (start_date + timedelta(days=offset)).weekday()
-                    bucket = weekday_buckets.get(wd)
-                    imputed[offset] = float(np.median(bucket)) if bucket else overall_median
-        if missing_days / total_span > config.high_missing_ratio_threshold:
-            flags.append("HIGH_MISSING_DATA")
-
+    start_date, raw, weekday_buckets = _build_calendar_grid(by_date, as_of_date)
+    obs = raw[~np.isnan(raw)]
+    obs_days, miss_days = int(obs.size), int(raw.size - obs.size)
+    nonzero_days = int(np.sum(obs > 0.0))
+    zero_ratio = float(np.mean(obs == 0.0)) if obs_days > 0 else 1.0
+    is_int = zero_ratio >= config.intermittent_zero_ratio
+    flags = (["INSUFFICIENT_HISTORY"] if obs_days < config.min_history_days else []) + (
+        ["INTERMITTENT_DEMAND"] if (is_int and obs_days >= config.min_history_days) else []
+    )
+    imputed, miss_flags = _impute_missing_days(
+        raw, obs, start_date, weekday_buckets, is_int, config
+    )
     return PreparedSeries(
-        facility_id=facility_id,
-        medicine_id=medicine_id,
-        raw_with_nans=raw,
-        imputed_values=imputed,
-        observed_days=observed_days,
-        missing_days=missing_days,
-        zero_ratio=zero_ratio,
-        nonzero_days=nonzero_days,
-        flags=tuple(flags),
+        facility_id,
+        medicine_id,
+        raw,
+        imputed,
+        obs_days,
+        miss_days,
+        zero_ratio,
+        nonzero_days,
+        tuple(flags + miss_flags),
     )

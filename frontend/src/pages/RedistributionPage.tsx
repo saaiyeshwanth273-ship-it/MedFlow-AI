@@ -4,13 +4,14 @@ import type { TransferProposalItem } from "../api/types";
 import { DecisionDialog } from "../components/DecisionDialog";
 import { EvidencePanel } from "../components/EvidencePanel";
 import { Pagination } from "../components/Pagination";
-import { RiskBadge } from "../components/RiskBadge";
+import {
+  RedistributionTable,
+  type TransferDecisionAction,
+} from "../components/RedistributionTable";
 import { StatusBanner } from "../components/StatusBanner";
 import { useAuth } from "../context/AuthContext";
 import { useLiveAnnouncer } from "../context/LiveAnnouncerContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-
-type DecisionAction = "approve" | "reject" | "complete";
 
 export default function RedistributionPage() {
   useDocumentTitle("Stock Redistribution");
@@ -28,7 +29,7 @@ export default function RedistributionPage() {
   );
   const [dialogTarget, setDialogTarget] = useState<{
     proposal: TransferProposalItem;
-    action: DecisionAction;
+    action: TransferDecisionAction;
   } | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,13 +106,9 @@ export default function RedistributionPage() {
     setBusy(true);
     try {
       const { proposal, action } = dialogTarget;
-      if (action === "approve") {
-        await api.approveTransfer(proposal.id, note.trim());
-      } else if (action === "reject") {
-        await api.rejectTransfer(proposal.id, note.trim());
-      } else {
-        await api.completeTransfer(proposal.id, note.trim());
-      }
+      if (action === "approve") await api.approveTransfer(proposal.id, note.trim());
+      else if (action === "reject") await api.rejectTransfer(proposal.id, note.trim());
+      else await api.completeTransfer(proposal.id, note.trim());
       const msg = `Transfer proposal #${proposal.id} marked ${action.toUpperCase()}.`;
       setBanner({ kind: "success", msg });
       announce(msg);
@@ -119,10 +116,7 @@ export default function RedistributionPage() {
       setNote("");
       await loadProposals();
     } catch (err) {
-      setBanner({
-        kind: "error",
-        msg: err instanceof ApiError ? err.message : "Action failed.",
-      });
+      setBanner({ kind: "error", msg: err instanceof ApiError ? err.message : "Action failed." });
     } finally {
       setBusy(false);
     }
@@ -163,7 +157,6 @@ export default function RedistributionPage() {
             <option value="EXPIRED">Expired</option>
           </select>
         </div>
-
         {canGenerate && (
           <button
             type="button"
@@ -178,126 +171,21 @@ export default function RedistributionPage() {
 
       <div className="card">
         <h2>Transfer Proposal Queue</h2>
-        <div className="table-scroll">
-          <table className="data-table">
-            <caption>Inter-facility transfer proposals</caption>
-            <thead>
-              <tr>
-                <th scope="col">ID &amp; Source</th>
-                <th scope="col">Route &amp; Medicine</th>
-                <th scope="col">Batch &amp; Qty</th>
-                <th scope="col">ETA &amp; Shelf Life</th>
-                <th scope="col">Risk Reduction</th>
-                <th scope="col">Status &amp; TTL</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.length === 0 ? (
-                <tr>
-                  <td colSpan={7}>
-                    No transfer proposals found.{" "}
-                    {canGenerate ? "Use 'Generate Optimizer Proposals' to run optimization." : ""}
-                  </td>
-                </tr>
-              ) : (
-                items.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      #{p.id}
-                      <div className="kpi-detail">
-                        {p.proposal_source} ({p.requested_by_username})
-                      </div>
-                    </td>
-                    <td>
-                      <strong>{p.medicine_name}</strong>
-                      <div className="kpi-detail">
-                        {p.from_facility_name} → {p.to_facility_name}
-                      </div>
-                    </td>
-                    <td>
-                      <span className="mono-text">{p.batch_code}</span>
-                      <div>
-                        <strong>{p.quantity}</strong> {p.unit} ({p.expiry_units_rescued} expiring
-                        rescued)
-                      </div>
-                    </td>
-                    <td>
-                      {p.distance_km.toFixed(1)} km / {p.eta_hours.toFixed(1)}h
-                      <div className="kpi-detail">
-                        {p.remaining_shelf_life_on_arrival_days}d shelf life on arrival
-                      </div>
-                    </td>
-                    <td>
-                      <RiskBadge level={p.risk_before} /> → <RiskBadge level={p.risk_after} />
-                      <div className="kpi-detail">
-                        {(p.stockout_prob_before * 100).toFixed(0)}% →{" "}
-                        {(p.stockout_prob_after * 100).toFixed(0)}%
-                      </div>
-                    </td>
-                    <td>
-                      <strong className="mono-text">{p.status}</strong>
-                      <div className="kpi-detail">Expires {p.expires_on_date}</div>
-                    </td>
-                    <td>
-                      <div className="action-row">
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => setExpandedId((cur) => (cur === p.id ? null : p.id))}
-                        >
-                          {expandedId === p.id ? "Hide evidence" : "Evidence"}
-                        </button>
-                        {isOfficer && p.status === "PROPOSED" && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => {
-                                setNote("");
-                                setDialogTarget({ proposal: p, action: "approve" });
-                              }}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger"
-                              onClick={() => {
-                                setNote("");
-                                setDialogTarget({ proposal: p, action: "reject" });
-                              }}
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )}
-                        {isOfficer && p.status === "APPROVED" && (
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={() => {
-                              setNote("");
-                              setDialogTarget({ proposal: p, action: "complete" });
-                            }}
-                          >
-                            Mark Completed
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
+        <RedistributionTable
+          items={items}
+          expandedId={expandedId}
+          canGenerate={canGenerate}
+          isOfficer={isOfficer}
+          onToggleEvidence={(id) => setExpandedId((cur) => (cur === id ? null : id))}
+          onOpenDecision={(proposal, action) => {
+            setNote("");
+            setDialogTarget({ proposal, action });
+          }}
+        />
         {expandedId !== null &&
           items
             .filter((p) => p.id === expandedId)
             .map((p) => <EvidencePanel key={p.id} evidence={p.evidence} />)}
-
         <Pagination page={page} pageSize={20} total={total} onPageChange={setPage} />
       </div>
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -38,6 +40,26 @@ def test_production_settings_fail_fast_on_weak_secret() -> None:
     prod = Settings(app_env="production", jwt_secret_key=strong, cookie_secure=False)
     assert prod.cookie_secure is True
     assert prod.docs_enabled is False
+    assert prod.cors_origin_list == []
+
+
+@pytest.mark.unit
+def test_production_rejects_exact_env_example_placeholder_and_dev_generates_random_secret() -> None:
+    """Production startup must reject the exact .env.example placeholder; dev uses random key."""
+    env_example = Path(__file__).resolve().parents[2] / ".env.example"
+    secret_line = next(
+        line.split("=", 1)[1].strip()
+        for line in env_example.read_text(encoding="utf-8").splitlines()
+        if line.startswith("JWT_SECRET_KEY=")
+    )
+    assert len(secret_line) >= 32
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(app_env="production", jwt_secret_key=secret_line)
+
+    dev_cfg = Settings(app_env="development", jwt_secret_key="")
+    assert len(dev_cfg.jwt_secret_key) >= 48
+    assert dev_cfg.jwt_secret_key != secret_line
+    assert len(dev_cfg.cors_origin_list) > 0
 
 
 @pytest.mark.unit
@@ -102,8 +124,30 @@ def test_composite_username_ip_lockout_isolates_ips() -> None:
     with pytest.raises(RateLimitError):
         limiter.check_login_allowed("officer_1", "10.0.0.1")
 
-    # Different IP for the same username is NOT locked out.
+    # Different IP for the same username is NOT locked out before the global cap.
     limiter.check_login_allowed("officer_1", "10.0.0.2")
+
+
+@pytest.mark.unit
+def test_per_username_global_failed_login_cap_blocks_distributed_ip_stuffing() -> None:
+    """Global per-username failure cap blocks distributed multi-IP brute force on one account."""
+    limiter = RateLimiter(
+        global_limit_per_min=100,
+        login_max_attempts=5,
+        login_username_max_attempts=6,
+        login_lockout_seconds=60,
+        login_ip_limit_per_min=50,
+    )
+    for idx in range(6):
+        ip = f"198.51.100.{idx + 1}"
+        limiter.check_login_allowed("officer_1", ip)
+        limiter.record_login_failure("officer_1", ip)
+
+    with pytest.raises(RateLimitError, match="multiple sources"):
+        limiter.check_login_allowed("officer_1", "198.51.100.99")
+
+    # Another username remains unaffected.
+    limiter.check_login_allowed("viewer_1", "198.51.100.99")
 
 
 @pytest.mark.unit

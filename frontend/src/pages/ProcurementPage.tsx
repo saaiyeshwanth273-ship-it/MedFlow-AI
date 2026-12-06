@@ -6,7 +6,10 @@ import type {
 } from "../api/types";
 import { DecisionDialog } from "../components/DecisionDialog";
 import { Pagination } from "../components/Pagination";
-import { RiskBadge } from "../components/RiskBadge";
+import {
+  ProcurementProposalsTable,
+  ProcurementRecommendationsTable,
+} from "../components/ProcurementTables";
 import { StatusBanner } from "../components/StatusBanner";
 import { useAuth } from "../context/AuthContext";
 import { useLiveAnnouncer } from "../context/LiveAnnouncerContext";
@@ -139,148 +142,27 @@ export default function ProcurementPage() {
 
       <div className="card">
         <h2>Recommended External Orders</h2>
-        <div className="table-scroll">
-          <table className="data-table">
-            <caption>Post-redistribution procurement recommendations</caption>
-            <thead>
-              <tr>
-                <th scope="col">Facility &amp; Medicine</th>
-                <th scope="col">Net Position / ROP</th>
-                <th scope="col">Order Qty &amp; Cost</th>
-                <th scope="col">Order By</th>
-                <th scope="col">Urgency</th>
-                <th scope="col">Reason</th>
-                {canCreate && <th scope="col">Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {recs.map((r) => (
-                <tr key={`${r.facility_id}-${r.medicine_id}`}>
-                  <td>
-                    <strong>{r.medicine_name}</strong>
-                    <div className="kpi-detail">{r.facility_name}</div>
-                  </td>
-                  <td>
-                    {r.net_stock_position} / {r.reorder_point.toFixed(1)}
-                    <div className="kpi-detail">
-                      Inbound: {r.approved_inbound_transfers} | On-order: {r.on_order_quantity}
-                    </div>
-                  </td>
-                  <td>
-                    <strong>
-                      {r.recommended_quantity} {r.unit}
-                    </strong>
-                    <div className="kpi-detail">${r.estimated_cost.toFixed(2)}</div>
-                  </td>
-                  <td className="nowrap">{r.order_by_date}</td>
-                  <td>
-                    <RiskBadge level={r.urgency} />
-                  </td>
-                  <td>{r.reason}</td>
-                  {canCreate && (
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={
-                          busy ||
-                          (user?.role === "facility_manager" &&
-                            user.facility_id !== r.facility_id)
-                        }
-                        onClick={() => void handleRequestOrder(r)}
-                      >
-                        Draft Proposal
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ProcurementRecommendationsTable
+          recs={recs}
+          canCreate={canCreate}
+          busy={busy}
+          user={user}
+          onDraftOrder={(rec) => void handleRequestOrder(rec)}
+        />
         <Pagination page={recPage} pageSize={20} total={recTotal} onPageChange={setRecPage} />
       </div>
 
       <div className="card">
         <h2>Procurement Proposal Queue</h2>
-        <div className="table-scroll">
-          <table className="data-table">
-            <caption>Persisted procurement proposals requiring supply officer approval</caption>
-            <thead>
-              <tr>
-                <th scope="col">ID &amp; Requester</th>
-                <th scope="col">Facility &amp; Medicine</th>
-                <th scope="col">Quantity &amp; Cost</th>
-                <th scope="col">Order By</th>
-                <th scope="col">Status</th>
-                {isOfficer && <th scope="col">Decision</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {proposals.length === 0 ? (
-                <tr>
-                  <td colSpan={isOfficer ? 6 : 5}>No persisted procurement proposals yet.</td>
-                </tr>
-              ) : (
-                proposals.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      #{p.id}
-                      <div className="kpi-detail">
-                        {p.requested_by_username} ({p.proposal_source})
-                      </div>
-                    </td>
-                    <td>
-                      <strong>{p.medicine_name}</strong>
-                      <div className="kpi-detail">{p.facility_name}</div>
-                    </td>
-                    <td>
-                      {p.recommended_quantity} {p.unit} (${p.estimated_cost.toFixed(2)})
-                    </td>
-                    <td>{p.order_by_date}</td>
-                    <td className="mono-text">{p.status}</td>
-                    {isOfficer && (
-                      <td>
-                        {p.status === "PROPOSED" ? (
-                          <div className="action-row">
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={
-                                p.proposal_source === "HUMAN" && p.requested_by_user_id === user?.id
-                              }
-                              onClick={() => {
-                                setNote("");
-                                setDialogTarget({ proposal: p, action: "approve" });
-                              }}
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger"
-                              disabled={
-                                p.proposal_source === "HUMAN" && p.requested_by_user_id === user?.id
-                              }
-                              onClick={() => {
-                                setNote("");
-                                setDialogTarget({ proposal: p, action: "reject" });
-                              }}
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        ) : (
-                          <span>{p.decision_note ?? "—"}</span>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <ProcurementProposalsTable
+          proposals={proposals}
+          isOfficer={isOfficer}
+          user={user}
+          onOpenDecision={(proposal, action) => {
+            setNote("");
+            setDialogTarget({ proposal, action });
+          }}
+        />
       </div>
 
       <DecisionDialog

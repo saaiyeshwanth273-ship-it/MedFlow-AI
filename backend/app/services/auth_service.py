@@ -13,6 +13,27 @@ from app.repositories.user_repo import UserRepository
 from app.services.audit_service import record_audit_event
 
 
+def _record_failed_login(
+    db: Session,
+    limiter: RateLimiter,
+    username: str,
+    client_ip: str,
+    actor: User | None,
+) -> None:
+    limiter.record_login_failure(username, client_ip)
+    record_audit_event(
+        db,
+        actor=actor,
+        actor_username_override=username,
+        action="LOGIN",
+        resource_type="auth",
+        resource_id=username,
+        outcome="FAILURE",
+        detail={"reason": "invalid_credentials"},
+    )
+    db.commit()
+
+
 def authenticate_user(
     db: Session,
     *,
@@ -22,27 +43,13 @@ def authenticate_user(
     settings: Settings,
     limiter: RateLimiter,
 ) -> tuple[User, str, str]:
-    """Validate credentials with constant-work dummy hashing and (username, IP) lockout."""
+    """Validate credentials with constant-work dummy hashing and composite/global lockout."""
     limiter.check_login_allowed(username, client_ip)
     user = UserRepository(db).get_by_username(username)
-
     can_login = user is not None and user.is_active and user.role != "system"
     stored_hash = user.password_hash if (can_login and user is not None) else None
-    valid = verify_password(password, stored_hash)
-
-    if not valid or user is None or not can_login:
-        limiter.record_login_failure(username, client_ip)
-        record_audit_event(
-            db,
-            actor=user if can_login else None,
-            actor_username_override=username,
-            action="LOGIN",
-            resource_type="auth",
-            resource_id=username,
-            outcome="FAILURE",
-            detail={"reason": "invalid_credentials"},
-        )
-        db.commit()
+    if not verify_password(password, stored_hash) or user is None or not can_login:
+        _record_failed_login(db, limiter, username, client_ip, user if can_login else None)
         raise AuthenticationError("Invalid username or password.", code="INVALID_CREDENTIALS")
 
     limiter.record_login_success(username, client_ip)

@@ -11,9 +11,36 @@ from app.api.deps import get_container, get_current_user, get_db
 from app.db.models import User
 from app.schemas.analytics import ExpiryRiskResponse
 from app.schemas.common import PaginatedResponse, ScenarioKey
+from app.services.analytics_service import CachedAnalysis
 from app.services.serializers import expiry_to_schema
 
 router = APIRouter(prefix="/expiry-risk", tags=["expiry"])
+
+
+def _filter_expiry_rows(
+    analysis: CachedAnalysis,
+    facility_id: int | None,
+    action: str | None,
+    only_at_risk: bool,
+    max_days: int | None,
+) -> list[ExpiryRiskResponse]:
+    loaded, snap = analysis.loaded, analysis.snapshot
+    fac_map = {f.id: f for f in loaded.facilities}
+    med_map = {m.id: m for m in loaded.medicines}
+    filtered: list[ExpiryRiskResponse] = []
+    for item in snap.expiry_results:
+        if (
+            (facility_id is not None and item.facility_id != facility_id)
+            or (action is not None and item.recommended_action.value != action)
+            or (only_at_risk and item.units_at_risk <= 0)
+            or (max_days is not None and item.days_to_expiry > max_days)
+        ):
+            continue
+        filtered.append(
+            expiry_to_schema(item, fac_map[item.facility_id], med_map[item.medicine_id])
+        )
+    filtered.sort(key=lambda e: (-e.cost_at_risk, e.days_to_expiry, e.batch_id))
+    return filtered
 
 
 @router.get("", response_model=PaginatedResponse[ExpiryRiskResponse])
@@ -34,25 +61,7 @@ def list_expiry_risks(
 ) -> PaginatedResponse[ExpiryRiskResponse]:
     """Return paginated FEFO batch expiry projections and avoidable wastage estimates."""
     analysis = get_container(request).analytics.get_analysis(db, scenario)
-    loaded, snap = analysis.loaded, analysis.snapshot
-    fac_map = {f.id: f for f in loaded.facilities}
-    med_map = {m.id: m for m in loaded.medicines}
-
-    filtered = []
-    for item in snap.expiry_results:
-        if facility_id is not None and item.facility_id != facility_id:
-            continue
-        if action is not None and item.recommended_action.value != action:
-            continue
-        if only_at_risk and item.units_at_risk <= 0:
-            continue
-        if max_days_to_expiry is not None and item.days_to_expiry > max_days_to_expiry:
-            continue
-        filtered.append(
-            expiry_to_schema(item, fac_map[item.facility_id], med_map[item.medicine_id])
-        )
-
-    filtered.sort(key=lambda e: (-e.cost_at_risk, e.days_to_expiry, e.batch_id))
+    filtered = _filter_expiry_rows(analysis, facility_id, action, only_at_risk, max_days_to_expiry)
     start = (page - 1) * page_size
     return PaginatedResponse(
         items=filtered[start : start + page_size],

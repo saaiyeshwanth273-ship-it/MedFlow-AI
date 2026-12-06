@@ -5,7 +5,7 @@
 
 PYTHON ?= python3
 
-.PHONY: setup seed build-frontend run test lint security benchmark clean
+.PHONY: setup seed build-frontend run test e2e lint security benchmark package clean
 
 setup:
 	$(PYTHON) scripts/tasks.py setup
@@ -22,6 +22,9 @@ run:
 test:
 	$(PYTHON) scripts/tasks.py test
 
+e2e:
+	$(PYTHON) scripts/tasks.py e2e
+
 lint:
 	$(PYTHON) scripts/tasks.py lint
 
@@ -30,6 +33,9 @@ security:
 
 benchmark:
 	$(PYTHON) scripts/tasks.py benchmark
+
+package:
+	$(PYTHON) scripts/tasks.py package
 
 clean:
 	$(PYTHON) scripts/tasks.py clean

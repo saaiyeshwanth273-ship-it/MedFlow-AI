@@ -137,3 +137,40 @@ Every phase records exact commands executed, real tool output summaries, issues 
   - `python3 scripts/tasks.py benchmark` -> **PASS** (`280` active pairs: cold recompute min `1.877 s` / median `2.150 s` / max `2.474 s` `< 5.0 s`; cached `GET /api/v1/dashboard` p50 `4.65 ms` / p95 `5.88 ms` / p99 `6.41 ms` `< 300 ms`)
   - `python3 scripts/tasks.py clean` + `python3 scripts/secret_scan.py --check-artefacts` -> **PASS** (`0` findings; temporary scratch clone deleted afterward)
 - **Known benign upstream warning**: Starlette 1.x emits a single `StarletteDeprecationWarning` when `fastapi.testclient.TestClient` imports `httpx`; does not affect runtime or test correctness.
+
+
+---
+
+## Phase 5 — Surgical Hardening, Portability, Packaging & Privacy Verification
+
+### 1. Install Portability & Multi-Runtime Verification
+- Recompiled universal Python `3.11+` lockfiles via `uv pip compile --universal --no-python-downloads --python-preference only-system --python-version 3.11` with portable `--custom-compile-command` headers (`backend/requirements.txt`: 30 pinned packages with Python `< 3.12` / `>= 3.12` `numpy` & `scipy` markers; `backend/requirements-dev.txt`: 53 pinned packages).
+- Verified `frontend/package.json` `"engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" }` (`vitest@5.1.2` and `jsdom@31.0.1` reject Node 20).
+- Tested full `pytest` suite (`74 passed`, `0` warnings) on **Python 3.14.6** (`48.74 s`) AND on a fresh **Python 3.13.14** venv installed directly from the universal lockfiles (`48.20 s`, `PY313_PYTEST=0`).
+- Tested `uv` Python `3.11` & `3.12` fetch on Windows host: Windows Application Control (`os error 4551`) blocked executing unsigned `uv`-managed standalone CPython executables (cleaned up immediately); WSL is not installed (`wsl -l -v` exited `1`); only Node `26.13.0` (`npm 11.20.0`) is installed locally. All untested environments are disclosed explicitly in `README.md` and `FINAL_REVIEW.md`.
+- Updated `scripts/tasks.py` to use `sys.executable`, added `tasks.py e2e` (`1 passed`, `22.4 s`, exit `0`) and `tasks.py package`, and added the Playwright `e2e` job to `.github/workflows/ci.yml` (disclosed as not run remotely on GitHub Actions).
+
+### 2. Accessibility Hardening (Focus-Ring Contrast, Media Emulation & Zoom)
+- Audited focus-ring contrast on every surface; caught dark-header WCAG 1.4.11 defect (`#1d4ed8` on `#0f2942` `~2.0:1`), fixed with `--color-focus-ring-inverse: #fde047` (`11.25:1` on `#0f2942`, `5.95:1` on `#0b5394`).
+- `scripts/check_contrast.py` -> **24/24 PASS** (`4.76:1` to `17.74:1`, including all 6 focus-ring surface pairs).
+- `scripts/tasks.py e2e` (`frontend/src/test/e2e/a11y.spec.ts`) -> **`1 passed (22.4 s)`**: verified 0 `axe-core` violations across all views, dark-header computed focus-ring contrast `>= 3.0:1`, `prefers-reduced-motion: reduce`, `forced-colors: active`, `200%` (`640px`) and `400%` (`320px`) reflow (`<= 2px` overflow), and 0 CSP/console errors.
+- Updated `ACCESSIBILITY.md` separating automated/agent-driven checks from human assistive-technology checks (not performed).
+
+### 3. Code Quality Refactoring (Before / After Counts)
+- **Application source files `> 300` lines**: **6 -> 0** (`backend/app/`: 77 files, max `explainer.py` 300; `frontend/src/`: 43 files, max `types.ts` 294). Split `redistribution.py`, `redistribution_decisions.py`, `RedistributionPage.tsx`, `ProcurementPage.tsx`, `components.css`, and `fixtures.ts` into cohesive modules. (`scripts/tasks.py` 363 and two test suites 326/409 remain single-module files above 300.)
+- **Python `backend/app/` functions `> 40` lines**:
+  - Body lines (`body[0]` to end): **41 -> 0**; `ruff check --extend-select PLR0915,C901 backend/app` -> **0 errors**.
+  - Total physical lines (including multi-line typed signatures & dataclass constructors): **41 -> 18** (max 53 lines).
+- **TypeScript pure logic functions (`src/**/*.ts`) `> 40` lines**: **1 -> 0** (`useFocusTrap.ts` refactored); 21 `.tsx` React render components exceed 40 lines due to declarative JSX markup.
+- `scripts/tasks.py lint` -> **PASS** (`ruff format` 92 files, `ruff check` 0 errors, `mypy --strict` 77 files 0 errors, `eslint` 0 errors, `tsc` 0 errors).
+
+### 4. Testing, Coverage, Security & Doc-Drift Verification
+- Filtered the single known upstream Starlette 1.x `TestClient` deprecation warning in `backend/pyproject.toml` with inline justification and enabled `filterwarnings = ["error", ...]`.
+- Fixed root cause of GC `ResourceWarning: unclosed database` in `test_concurrent_double_approval_race_allows_only_one` (isolated worker app lifecycles + `engine.dispose()` in `finally`).
+- Added unit tests for every `validation.py` rejection guard & `procurement.py` cap (`tests/unit/test_domain_validation_and_procurement.py`): raised `validation.py` (`85.86% -> 100%`) and `procurement.py` (`89.41% -> 100%`).
+- **Measured backend coverage**: **`74 passed`**, **0 warnings**, **`93.90%` total** branch+statement coverage; **`app/domain/` (20 files) `98.73%` aggregate** (`1426/1437` stmts, `289/300` branches), lowest module `backend/app/domain/redistribution.py` at **`90.62%`** (every domain module `>= 90%`).
+- Split monolithic integration suite into focused one-behavior-per-test modules (`test_api_lifecycle_and_constraints.py`, `test_security_controls.py`), adding tests for `SameSite=Strict` cookies, production HSTS + empty single-origin CORS, exact `.env.example` `JWT_SECRET_KEY` rejection, per-process random dev secret, and per-username global failed-login cap (`15`).
+- Extended `tests/e2e/test_demo_scenario_golden.py` to assert Medicine X (`B->A`), Medicine Y (`A->B`), and Medicine Z (`C->B`) transfers and verify `"100.0%"` / `"0.0%"` certainty claims do not appear (`simulator_demo.py` seeded variance + `<1%` / `>99%` formatting).
+- Added `tests/integration/test_openapi_doc_drift.py`, caught real path drift in `TRACEABILITY.md`, synchronized all 25 `/api/v1` endpoints across `TRACEABILITY.md` and `README.md`, and verified `1 passed`.
+- Frontend `vitest run --coverage`: **`14/14 passed`**, **`81.81%` statements / `83.68%` lines** (`96.03%` on `src/components/`), `vite build` `152 ms`.
+- Security scans: `bandit` (`0`), `pip-audit` (`0` CVEs), `npm audit` (`0` vulnerabilities).

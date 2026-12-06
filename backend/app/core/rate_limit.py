@@ -1,4 +1,4 @@
-"""Thread-safe in-memory rate limiting and composite (username, IP) login lockout."""
+"""Thread-safe in-memory rate limiting, composite (username, IP), and global username lockout."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class _LoginTracker:
 
 
 class RateLimiter:
-    """Enforces global IP rate limits, per-IP login velocity, and (username, IP) lockouts."""
+    """Enforces global IP rate limits, per-IP velocity, (username, IP), and global username caps."""
 
     def __init__(
         self,
@@ -29,20 +29,40 @@ class RateLimiter:
         login_max_attempts: int,
         login_lockout_seconds: int,
         login_ip_limit_per_min: int,
+        login_username_max_attempts: int = 15,
     ) -> None:
         self._global_limit = global_limit_per_min
         self._login_max_attempts = login_max_attempts
+        self._login_username_max_attempts = login_username_max_attempts
         self._base_lockout = login_lockout_seconds
         self._login_ip_limit = login_ip_limit_per_min
         self._lock = threading.Lock()
         self._global_hits: dict[str, deque[float]] = defaultdict(deque)
         self._login_ip_hits: dict[str, deque[float]] = defaultdict(deque)
         self._login_trackers: dict[tuple[str, str], _LoginTracker] = {}
+        self._username_trackers: dict[str, _LoginTracker] = {}
 
     def _prune_window(self, bucket: deque[float], now: float, window_s: float = 60.0) -> None:
         cutoff = now - window_s
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
+
+    def _raise_if_locked(self, tracker: _LoginTracker | None, now: float, msg: str) -> None:
+        if tracker and tracker.locked_until > now:
+            retry = int(max(1.0, tracker.locked_until - now))
+            raise RateLimitError(message=msg, retry_after_seconds=retry)
+
+    def _apply_failure(self, tracker: _LoginTracker, max_attempts: int, now: float) -> None:
+        if tracker.locked_until <= now and tracker.failures >= max_attempts:
+            tracker.failures = 0
+        tracker.failures += 1
+        if tracker.failures >= max_attempts:
+            tracker.strikes += 1
+            duration = min(
+                _MAX_LOCKOUT_SECONDS,
+                self._base_lockout * (2 ** (tracker.strikes - 1)),
+            )
+            tracker.locked_until = now + duration
 
     def check_global_limit(self, client_ip: str) -> None:
         """Reject requests exceeding the per-IP requests/minute budget."""
@@ -56,19 +76,20 @@ class RateLimiter:
             bucket.append(now)
 
     def check_login_allowed(self, username: str, client_ip: str) -> None:
-        """Enforce both composite (username, IP) lockout and per-IP login velocity cap."""
+        """Enforce (username, IP) lockout, per-username global cap, and per-IP login velocity."""
         now = time.monotonic()
-        key = (username.strip().lower(), client_ip)
+        uname = username.strip().lower()
         with self._lock:
-            tracker = self._login_trackers.get(key)
-            if tracker and tracker.locked_until > now:
-                retry = int(max(1.0, tracker.locked_until - now))
-                raise RateLimitError(
-                    message=(
-                        "Too many failed login attempts. Account temporarily locked for this IP."
-                    ),
-                    retry_after_seconds=retry,
-                )
+            self._raise_if_locked(
+                self._login_trackers.get((uname, client_ip)),
+                now,
+                "Too many failed login attempts. Account temporarily locked for this IP.",
+            )
+            self._raise_if_locked(
+                self._username_trackers.get(uname),
+                now,
+                "Too many failed login attempts for this account across multiple sources.",
+            )
             ip_bucket = self._login_ip_hits[client_ip]
             self._prune_window(ip_bucket, now)
             if len(ip_bucket) >= self._login_ip_limit:
@@ -77,27 +98,21 @@ class RateLimiter:
             ip_bucket.append(now)
 
     def record_login_failure(self, username: str, client_ip: str) -> None:
-        """Increment failed login streak for (username, IP) and apply backoff lockout."""
+        """Increment failure streak for both (username, IP) and per-username global cap."""
         now = time.monotonic()
-        key = (username.strip().lower(), client_ip)
+        uname = username.strip().lower()
         with self._lock:
-            tracker = self._login_trackers.setdefault(key, _LoginTracker())
-            if tracker.locked_until <= now and tracker.failures >= self._login_max_attempts:
-                tracker.failures = 0
-            tracker.failures += 1
-            if tracker.failures >= self._login_max_attempts:
-                tracker.strikes += 1
-                duration = min(
-                    _MAX_LOCKOUT_SECONDS,
-                    self._base_lockout * (2 ** (tracker.strikes - 1)),
-                )
-                tracker.locked_until = now + duration
+            ip_tracker = self._login_trackers.setdefault((uname, client_ip), _LoginTracker())
+            self._apply_failure(ip_tracker, self._login_max_attempts, now)
+            user_tracker = self._username_trackers.setdefault(uname, _LoginTracker())
+            self._apply_failure(user_tracker, self._login_username_max_attempts, now)
 
     def record_login_success(self, username: str, client_ip: str) -> None:
-        """Reset failure counters for (username, IP) after successful authentication."""
-        key = (username.strip().lower(), client_ip)
+        """Reset failure counters after successful authentication."""
+        uname = username.strip().lower()
         with self._lock:
-            self._login_trackers.pop(key, None)
+            self._login_trackers.pop((uname, client_ip), None)
+            self._username_trackers.pop(uname, None)
 
     def reset(self) -> None:
         """Clear all rate-limit state (used for deterministic test isolation)."""
@@ -105,3 +120,4 @@ class RateLimiter:
             self._global_hits.clear()
             self._login_ip_hits.clear()
             self._login_trackers.clear()
+            self._username_trackers.clear()

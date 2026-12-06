@@ -13,6 +13,7 @@ import { StatusBanner } from "../components/StatusBanner";
 import { useLiveAnnouncer } from "../context/LiveAnnouncerContext";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { formatProbPct } from "../utils/format";
 
 type SortKey = "risk" | "days_to_stockout" | "probability" | "usable_stock";
 
@@ -241,11 +242,7 @@ export default function StockoutRiskPage() {
                       </div>
                     )}
                   </td>
-                  <td>
-                    {row.stockout_probability !== null
-                      ? `${(row.stockout_probability * 100).toFixed(1)}%`
-                      : "Unknown"}
-                  </td>
+                  <td>{formatProbPct(row.stockout_probability)}</td>
                   <td>
                     <RiskBadge level={row.risk_level} />
                   </td>

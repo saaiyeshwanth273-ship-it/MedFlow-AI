@@ -76,43 +76,56 @@ def _check_shelf_and_consumability(
     return ["RECEIVER_CANNOT_CONSUME_BEFORE_EXPIRY"] if ctx.quantity > consumable else []
 
 
+def _check_donor_and_basic(ctx: TransferCheckContext) -> list[str]:
+    checks = [
+        (ctx.quantity <= 0, "QUANTITY_NON_POSITIVE"),
+        (ctx.donor.id == ctx.receiver.id, "SAME_FACILITY"),
+        (
+            ctx.expires_on_date is not None and ctx.as_of_date > ctx.expires_on_date,
+            "PROPOSAL_EXPIRED",
+        ),
+        (ctx.donor_batch.expiry_date <= ctx.as_of_date, "BATCH_EXPIRED"),
+        (ctx.quantity > ctx.donor_batch_available_qty, "EXCEEDS_BATCH_AVAILABLE"),
+        (
+            (ctx.donor_usable_stock - ctx.quantity) < ctx.donor_safety_stock - 1e-6,
+            "DONOR_BELOW_SAFETY_STOCK",
+        ),
+    ]
+    return [code for failed, code in checks if failed]
+
+
+def _check_logistics_and_cold_chain(
+    ctx: TransferCheckContext, total_delivery_days: float, config: DomainConfig
+) -> list[str]:
+    p10 = ctx.receiver_risk.days_to_stockout_p10
+    transit_bad = not ctx.receiver_risk.censored_p10 and (p10 is None or total_delivery_days >= p10)
+    cold_bad = ctx.medicine.requires_cold_chain and not (
+        ctx.donor.has_cold_chain and ctx.receiver.has_cold_chain
+    )
+    checks = [
+        (transit_bad, "TRANSIT_EXCEEDS_P10_STOCKOUT"),
+        (ctx.quantity > ctx.donor_remaining_vehicle_capacity, "EXCEEDS_VEHICLE_CAPACITY"),
+        (ctx.distance_km > config.max_transfer_distance_km, "EXCEEDS_MAX_DISTANCE"),
+        (cold_bad, "COLD_CHAIN_INCOMPATIBLE"),
+        (
+            ctx.receiver_total_storage_used + ctx.quantity > ctx.receiver.storage_capacity_units,
+            "EXCEEDS_RECEIVER_STORAGE",
+        ),
+    ]
+    return [code for failed, code in checks if failed]
+
+
 def validate_transfer_constraints(
     ctx: TransferCheckContext,
     config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
 ) -> list[str]:
     """Verify all 7 hard transfer constraints; empty list means strictly feasible."""
-    violations: list[str] = []
-    if ctx.quantity <= 0:
-        violations.append("QUANTITY_NON_POSITIVE")
-    if ctx.donor.id == ctx.receiver.id:
-        violations.append("SAME_FACILITY")
-    if ctx.expires_on_date is not None and ctx.as_of_date > ctx.expires_on_date:
-        violations.append("PROPOSAL_EXPIRED")
-    if ctx.donor_batch.expiry_date <= ctx.as_of_date:
-        violations.append("BATCH_EXPIRED")
-    if ctx.quantity > ctx.donor_batch_available_qty:
-        violations.append("EXCEEDS_BATCH_AVAILABLE")
-    if (ctx.donor_usable_stock - ctx.quantity) < ctx.donor_safety_stock - 1e-6:
-        violations.append("DONOR_BELOW_SAFETY_STOCK")
-
     total_delivery_days = (ctx.transit_hours / 24.0) + config.dispatch_buffer_days
-    if not ctx.receiver_risk.censored_p10:
-        p10 = ctx.receiver_risk.days_to_stockout_p10
-        if p10 is None or total_delivery_days >= p10:
-            violations.append("TRANSIT_EXCEEDS_P10_STOCKOUT")
-
-    violations.extend(_check_shelf_and_consumability(ctx, total_delivery_days, config))
-    if ctx.quantity > ctx.donor_remaining_vehicle_capacity:
-        violations.append("EXCEEDS_VEHICLE_CAPACITY")
-    if ctx.distance_km > config.max_transfer_distance_km:
-        violations.append("EXCEEDS_MAX_DISTANCE")
-    if ctx.medicine.requires_cold_chain and not (
-        ctx.donor.has_cold_chain and ctx.receiver.has_cold_chain
-    ):
-        violations.append("COLD_CHAIN_INCOMPATIBLE")
-    if ctx.receiver_total_storage_used + ctx.quantity > ctx.receiver.storage_capacity_units:
-        violations.append("EXCEEDS_RECEIVER_STORAGE")
-    return violations
+    return (
+        _check_donor_and_basic(ctx)
+        + _check_logistics_and_cold_chain(ctx, total_delivery_days, config)
+        + _check_shelf_and_consumability(ctx, total_delivery_days, config)
+    )
 
 
 def compute_proposal_expiry_date(

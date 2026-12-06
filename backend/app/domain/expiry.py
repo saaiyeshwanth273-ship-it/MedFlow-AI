@@ -18,6 +18,57 @@ from app.domain.types import (
 )
 
 
+def _expired_batch_result(
+    batch: BatchInput, days_left: int, medicine: MedicineInput
+) -> BatchExpiryResult:
+    avail = batch.available_quantity
+    return BatchExpiryResult(
+        batch_id=batch.id,
+        batch_code=batch.batch_code,
+        facility_id=batch.facility_id,
+        medicine_id=batch.medicine_id,
+        usable_quantity=0,
+        expiry_date=batch.expiry_date,
+        days_to_expiry=days_left,
+        projected_consumed_before_expiry=0.0,
+        units_at_risk=avail,
+        cost_at_risk=round(avail * medicine.unit_cost, 2),
+        recommended_action=ExpiryAction.FLAG_FOR_DISPOSAL,
+    )
+
+
+def _usable_batch_result(
+    batch: BatchInput,
+    consumed_val: float,
+    days_left: int,
+    medicine: MedicineInput,
+    donor_has_surplus: bool,
+    config: DomainConfig,
+) -> BatchExpiryResult:
+    avail = batch.available_quantity
+    consumed = min(float(avail), consumed_val)
+    units_at_risk = max(0, int(math.ceil(avail - consumed - 1e-6)))
+    action = _classify_expiry_action(
+        days_left=days_left,
+        units_at_risk=units_at_risk,
+        donor_has_surplus=donor_has_surplus,
+        config=config,
+    )
+    return BatchExpiryResult(
+        batch_id=batch.id,
+        batch_code=batch.batch_code,
+        facility_id=batch.facility_id,
+        medicine_id=batch.medicine_id,
+        usable_quantity=avail,
+        expiry_date=batch.expiry_date,
+        days_to_expiry=days_left,
+        projected_consumed_before_expiry=round(consumed, 2),
+        units_at_risk=units_at_risk,
+        cost_at_risk=round(units_at_risk * medicine.unit_cost, 2),
+        recommended_action=action,
+    )
+
+
 def evaluate_batch_expiry(
     *,
     batches: list[BatchInput],
@@ -31,57 +82,20 @@ def evaluate_batch_expiry(
     sorted_batches = sorted(batches, key=lambda b: (b.expiry_date, b.id))
     results: list[BatchExpiryResult] = []
     usable: list[BatchInput] = []
-
     for batch in sorted_batches:
         days_left = (batch.expiry_date - as_of_date).days
-        avail = batch.available_quantity
         if days_left <= 0:
-            results.append(
-                BatchExpiryResult(
-                    batch_id=batch.id,
-                    batch_code=batch.batch_code,
-                    facility_id=batch.facility_id,
-                    medicine_id=batch.medicine_id,
-                    usable_quantity=0,
-                    expiry_date=batch.expiry_date,
-                    days_to_expiry=days_left,
-                    projected_consumed_before_expiry=0.0,
-                    units_at_risk=avail,
-                    cost_at_risk=round(avail * medicine.unit_cost, 2),
-                    recommended_action=ExpiryAction.FLAG_FOR_DISPOSAL,
-                )
-            )
-        elif avail > 0:
+            results.append(_expired_batch_result(batch, days_left, medicine))
+        elif batch.available_quantity > 0:
             usable.append(batch)
-
     if not usable:
         return results
-
     consumed_by_id = _simulate_fefo_consumption_by_batch(usable, forecast, as_of_date, config)
     for batch in usable:
         days_left = (batch.expiry_date - as_of_date).days
-        avail = batch.available_quantity
-        consumed = min(float(avail), consumed_by_id[batch.id])
-        units_at_risk = max(0, int(math.ceil(avail - consumed - 1e-6)))
-        action = _classify_expiry_action(
-            days_left=days_left,
-            units_at_risk=units_at_risk,
-            donor_has_surplus=donor_has_surplus,
-            config=config,
-        )
         results.append(
-            BatchExpiryResult(
-                batch_id=batch.id,
-                batch_code=batch.batch_code,
-                facility_id=batch.facility_id,
-                medicine_id=batch.medicine_id,
-                usable_quantity=avail,
-                expiry_date=batch.expiry_date,
-                days_to_expiry=days_left,
-                projected_consumed_before_expiry=round(consumed, 2),
-                units_at_risk=units_at_risk,
-                cost_at_risk=round(units_at_risk * medicine.unit_cost, 2),
-                recommended_action=action,
+            _usable_batch_result(
+                batch, consumed_by_id[batch.id], days_left, medicine, donor_has_surplus, config
             )
         )
     return results
@@ -96,17 +110,13 @@ def _simulate_fefo_consumption_by_batch(
     consumed: dict[int, float] = {b.id: 0.0 for b in usable}
     if forecast.method == ForecastMethod.INSUFFICIENT_HISTORY or not forecast.daily_p50:
         return consumed
-
     max_batch_days = max((b.expiry_date - as_of_date).days for b in usable)
     sim_horizon = min(config.expiry_horizon_days, max_batch_days)
     tail_rate = float(np.mean(forecast.daily_p50[-7:]))
-
-    rem: list[float] = [float(b.available_quantity) for b in usable]
-    exp_days: list[int] = [(b.expiry_date - as_of_date).days for b in usable]
-
+    rem = [float(b.available_quantity) for b in usable]
+    exp_days = [(b.expiry_date - as_of_date).days for b in usable]
     for day in range(1, sim_horizon + 1):
-        demand = forecast.daily_p50[day - 1] if day <= len(forecast.daily_p50) else tail_rate
-        need = demand
+        need = forecast.daily_p50[day - 1] if day <= len(forecast.daily_p50) else tail_rate
         for idx, batch in enumerate(usable):
             if exp_days[idx] < day or rem[idx] <= 0.0 or need <= 0.0:
                 continue

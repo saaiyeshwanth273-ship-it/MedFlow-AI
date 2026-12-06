@@ -1,6 +1,6 @@
 # Top-level dev, testing, type-checking, and security dependencies (verified via `pip index versions`).
-# Compile full transitive lockfile via:
-#   .venv/Scripts/uv pip compile backend/requirements-dev.in -c backend/requirements.txt -o backend/requirements-dev.txt
+# Compile universal Python 3.11+ transitive lockfile via:
+#   uv pip compile --universal --python-version 3.11 backend/requirements-dev.in -c backend/requirements.txt -o backend/requirements-dev.txt
 uv==0.13.13
 ruff==0.17.6
 mypy==2.4.1
