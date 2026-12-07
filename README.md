@@ -15,7 +15,7 @@
 | **1. Code Quality** | [backend/app/domain/pipeline.py](backend/app/domain/pipeline.py), [scripts/check_function_length.py](scripts/check_function_length.py), [frontend/src/components/ErrorBoundary.tsx](frontend/src/components/ErrorBoundary.tsx) | `py -3 scripts/tasks.py lint` / `python3 scripts/tasks.py lint` (`ruff` + AST `<=40` guard + `mypy` + `tsc` + `eslint`) |
 | **2. Security** | [backend/app/core/middleware.py](backend/app/core/middleware.py), [backend/app/core/rate_limit.py](backend/app/core/rate_limit.py), [tests/integration/test_security_controls.py](tests/integration/test_security_controls.py) | `py -3 scripts/tasks.py security` / `python3 scripts/tasks.py security` (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) |
 | **3. Efficiency** | [backend/app/domain/forecast_models.py](backend/app/domain/forecast_models.py), [backend/app/domain/depletion.py](backend/app/domain/depletion.py), [scripts/benchmark.py](scripts/benchmark.py) | `py -3 scripts/tasks.py benchmark` / `python3 scripts/tasks.py benchmark` (cold recompute + cached API p95) |
-| **4. Testing** | [tests/unit/test_domain_forecast_and_backtest.py](tests/unit/test_domain_forecast_and_backtest.py), [tests/integration/test_openapi_doc_drift.py](tests/integration/test_openapi_doc_drift.py), [frontend/src/test/robustness.test.tsx](frontend/src/test/robustness.test.tsx) | `py -3 scripts/tasks.py test` / `python3 scripts/tasks.py test` (`93` backend + `26` frontend + `24` contrast) |
+| **4. Testing** | [tests/unit/test_domain_forecast_and_backtest.py](tests/unit/test_domain_forecast_and_backtest.py), [tests/integration/test_openapi_doc_drift.py](tests/integration/test_openapi_doc_drift.py), [frontend/src/test/robustness.test.tsx](frontend/src/test/robustness.test.tsx) | `py -3 scripts/tasks.py test` / `python3 scripts/tasks.py test` (`97` backend + `26` frontend + `24` contrast) |
 | **5. Accessibility** | [scripts/check_contrast.py](scripts/check_contrast.py), [frontend/src/test/e2e/a11y.spec.ts](frontend/src/test/e2e/a11y.spec.ts), [ACCESSIBILITY.md](ACCESSIBILITY.md) | `py -3 scripts/tasks.py e2e` / `python3 scripts/tasks.py e2e` (real Chromium Playwright axe + focus + zoom + media) |
 | **6. Problem Statement Alignment** | [tests/e2e/test_demo_scenario_golden.py](tests/e2e/test_demo_scenario_golden.py), [backend/app/domain/explainer.py](backend/app/domain/explainer.py), [TRACEABILITY.md](TRACEABILITY.md) | `py -3 scripts/tasks.py seed` then `py -3 scripts/tasks.py run` (open `/demo`) |
 
@@ -149,11 +149,11 @@ All intelligence runs locally in a strict 7-stage deterministic pipeline anchore
 
 | Check | Platform Measured | Measured Result |
 | --- | --- | --- |
-| Backend Tests & Coverage (`pytest --cov=app --cov-branch`, warnings-as-errors) | Windows x64 — Python `3.14.6` (plus `93/93` on `3.11.9`, `3.12.10`, `3.13.14`) | **93/93 passed** (0 warnings); **94.16% total `app/`** (`3,513/3,667` stmts, `452/544` branches); **`app/domain/` 98.88% aggregate** (`1,476/1,486` stmts, `292/302` branches, 20 files; lowest `forecast_models.py`: `93.81%`) |
+| Backend Tests & Coverage (`pytest --cov=app --cov-branch`, warnings-as-errors) | Windows x64 — Python `3.14.6` (plus `93/93` pre-Cloud-Run suite on `3.11.9`, `3.12.10`, `3.13.14`) | **97/97 passed** (0 warnings, incl. 4 Cloud Run entrypoint/Dockerfile unit tests); **94.13% total `app/`** (`3,508/3,663` stmts, `478/544` branches); **`app/domain/` 98.88% aggregate** (`1,476/1,486` stmts, `292/302` branches, 20 files; lowest `redistribution.py`: `93.75%`) |
 | Frontend Tests & Coverage (`vitest run --coverage`) | Windows x64 — Node `v26.13.0` (plus `26/26` on `v22.23.5` & `v24.23.0`) | **26/26 passed** (5 files); **93.33% statements / 81.43% branches / 94.16% functions / 94.55% lines** (`src/api/client.ts`: `98.66%` stmts, `src/components/`: `99.08%` stmts); **0 axe violations** across all views, `ErrorBoundary`, 401 redirect, RBAC, empty & error states |
 | Real Chromium Playwright E2E (`scripts/tasks.py e2e`) | Windows x64 — Python `3.14.6`, Node `v26.13.0`, Chromium | **1/1 passed** (`25.0 s`), **0 WCAG 2.2 AA violations**, dark-header focus contrast `>= 3.0:1`, `prefers-reduced-motion` PASS, `forced-colors` PASS, `200%` (`640px`) & `400%` (`320px`) reflow PASS, **0 CSP/console errors** |
 | WCAG 2.2 AA Static Token Contrast (`check_contrast.py`) | Windows x64 — Python `3.14.6` | **24/24 PASS** (`4.76:1` to `17.74:1`, including all 6 focus-ring surfaces) |
-| Lint, Strict Types & Function Length (`scripts/tasks.py lint`) | Windows x64 — Python `3.14.6`, Node `v26.13.0` | `ruff` 95 files clean; `check_function_length.py`: **0 violations** (`<= 40` physical lines across 77 `backend/app/` files); `mypy`: **0 errors** across 88 files (`backend/app` + `tests`); `0` `# type: ignore`; `0` `# noqa: E402`; `eslint` & `tsc` 0 errors |
+| Lint, Strict Types & Function Length (`scripts/tasks.py lint`) | Windows x64 — Python `3.14.6`, Node `v26.13.0` | `ruff` 97 files clean; `check_function_length.py`: **0 violations** (`<= 40` physical lines across 77 `backend/app/` files); `mypy`: **0 errors** across 89 files (`backend/app` + `tests`); `0` `# type: ignore`; `0` `# noqa: E402`; `eslint` & `tsc` 0 errors |
 | Static & Dependency Security (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) | Windows x64 — Python `3.14.6`, Node `v26.13.0` | **0 Bandit issues** (`8,505` LOC, `0` `#nosec`), **0 Python CVEs**, **0 npm vulnerabilities**, **0 secret/artefact/privacy leaks** |
 | Analytics & API Benchmark (`python -m scripts.benchmark`, 3 uncontended runs, 280 pairs) | Windows x64 — Python `3.14.6` | Cold recompute median across 3 runs: **2.025 s** (`1.856–2.180 s`, target `< 5.0 s`); Cached `/api/v1/dashboard` p95 median across 3 runs: **5.12 ms** (`4.35–5.46 ms`, target `< 300 ms`) |
 
@@ -172,9 +172,54 @@ All 25 `/api/v1` endpoints below are checked against the live FastAPI OpenAPI sc
 
 ---
 
+## Deploy to Google Cloud Run (Full Python FastAPI + React SPA)
+
+MedFlow AI includes a hardened multi-stage [Dockerfile](Dockerfile) (`node:24-slim` SPA builder -> non-root `python:3.12-slim` runtime), [.dockerignore](.dockerignore), and [scripts/cloudrun_entrypoint.py](scripts/cloudrun_entrypoint.py) for single-origin production deployment on **Google Cloud Run**.
+
+> **Important Cloud Run Architecture Notes:**
+> - **Single-instance SQLite (`--max-instances=1`)**: Because MedFlow AI uses an embedded SQLite WAL database and in-memory analytics cache, deploy with `--max-instances=1` (and single Uvicorn worker, enforced by `scripts/cloudrun_entrypoint.py`). Container storage on Cloud Run is ephemeral: on every cold start, `scripts/cloudrun_entrypoint.py` deterministically seeds both the 10x30 `main` network and the canonical `A/B/C` demo scenario without logging plaintext passwords.
+> - **Fail-fast production secrets**: The container defaults to `APP_ENV=production` (`Secure` + `HttpOnly` + `SameSite=Strict` cookies, HSTS, `/docs` disabled, empty CORS allow-list) and refuses to start unless `JWT_SECRET_KEY` (`>= 32` random chars) is provided via Cloud Run Secrets or environment variables. Supply explicit `SEED_OFFICER1_PASSWORD`, `SEED_OFFICER2_PASSWORD`, `SEED_MANAGER_PASSWORD`, and `SEED_VIEWER_PASSWORD` values so demo accounts are reachable without logging generated passwords.
+
+### Option 1 — Deploy via `gcloud` CLI (Cloud Build builds the Dockerfile remotely; no local Docker required)
+
+```bash
+# 1. Authenticate and target your Google Cloud project (billing enabled)
+gcloud auth login
+gcloud config set project YOUR_GCP_PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+
+# 2. Generate a strong JWT secret and demo passwords locally (never commit these)
+#    Windows: py -3 -c "import secrets; print(secrets.token_urlsafe(48))"
+#    macOS/Linux: python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+
+# 3. Build and deploy directly from source to Cloud Run
+gcloud run deploy medflow-ai \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --max-instances 1 \
+  --memory 1Gi \
+  --cpu 1 \
+  --set-env-vars "APP_ENV=production,JWT_SECRET_KEY=REPLACE_WITH_48_CHAR_SECRET,SEED_OFFICER1_PASSWORD=REPLACE_PW_1,SEED_OFFICER2_PASSWORD=REPLACE_PW_2,SEED_MANAGER_PASSWORD=REPLACE_PW_3,SEED_VIEWER_PASSWORD=REPLACE_PW_4"
+```
+
+*(For stronger secret hygiene in shared GCP projects, store `JWT_SECRET_KEY` and `SEED_*_PASSWORD` in Google Cloud Secret Manager and pass `--set-secrets` instead of `--set-env-vars`.)*
+
+### Option 2 — Deploy from GitHub in Google Cloud Console (Zero Local CLI)
+
+1. Open **Google Cloud Console -> Cloud Run -> Deploy container -> Service**.
+2. Choose **Continuously deploy from a repository (Source repository)** and connect your `MedFlow-AI` GitHub repository (`main` branch, build type **Dockerfile**, path `/Dockerfile`).
+3. Under **Container(s), Volumes, Networking, Security**:
+   - Set **Maximum number of instances** to `1`, **Memory** to `1 GiB`, **Container port** to `8080`.
+   - Under **Variables & Secrets**, add `APP_ENV=production`, `JWT_SECRET_KEY` (`>= 32` random chars), and `SEED_OFFICER1_PASSWORD` / `SEED_OFFICER2_PASSWORD` / `SEED_MANAGER_PASSWORD` / `SEED_VIEWER_PASSWORD`.
+   - Under **Health checks**, point the liveness/startup HTTP probe to `/api/v1/health`.
+4. Choose **Allow public access** (MedFlow AI enforces its own cookie JWT authentication on every view and protected API endpoint) and click **Create**.
+
+---
+
 ## Scope Boundaries & Documentation Index
 
-- **Explicitly cut P2 stretch items** (to focus depth on P0 + P1 + security/a11y hardening): CSV import/export, What-If scenario workbench, and Docker/docker-compose.
+- **Explicitly cut P2 stretch items** (to focus depth on P0 + P1 + security/a11y hardening): CSV import/export, What-If scenario workbench, and `docker-compose.yml`. A standalone multi-stage [Dockerfile](Dockerfile) + [scripts/cloudrun_entrypoint.py](scripts/cloudrun_entrypoint.py) was added on user request specifically for Google Cloud Run deployment.
 - **Project Documentation:**
   - [PLAN.md](PLAN.md) — Architecture, data model, API surface, algorithms, and approved amendments
   - [ASSUMPTIONS.md](ASSUMPTIONS.md) — Domain, statistical, operational, and scope assumptions

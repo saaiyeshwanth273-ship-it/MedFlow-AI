@@ -10,7 +10,7 @@ This document records every design, domain, algorithmic, security, operational, 
 - **Explicitly cut P2 items** (approved scope reduction to maximize depth, correctness, and verification quality):
   1. CSV bulk import/export endpoints and UI.
   2. Interactive What-If demand/supply scenario simulator.
-  3. Docker / `docker-compose` containerization.
+  3. `docker-compose` multi-service orchestration (a standalone multi-stage `Dockerfile` + `scripts/cloudrun_entrypoint.py` was later added on explicit user request for single-instance Google Cloud Run deployment with `--max-instances=1`).
 - **No physical execution**: All stock transfers and procurement orders are **proposals** requiring explicit human approval. "Complete (simulated)" mutates only the local simulated SQLite database to demonstrate post-transfer inventory and KPI effects; there are no external hospital ERP, pharmacy dispensing, or vehicle routing integrations.
 - **No patient data (PHI/PII)**: Every record is synthetic facility-level aggregate medicine consumption and batch inventory. No patient identifiers, prescriptions, or clinical notes exist anywhere in the schema or payloads.
 

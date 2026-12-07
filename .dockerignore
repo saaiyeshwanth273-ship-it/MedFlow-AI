@@ -1,0 +1,52 @@
+# Exclude version control, local secrets, caches, tests, and build outputs from container context
+.git
+.github
+.gitignore
+.gitattributes
+.vscode
+.idea
+
+# Local virtualenvs & Python caches
+.venv
+venv
+env
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.hypothesis
+.coverage
+.coverage.*
+coverage.xml
+htmlcov
+
+# Frontend build/test/dependency outputs (rebuilt cleanly inside container stage 1)
+frontend/node_modules
+frontend/dist
+frontend/coverage
+frontend/test-results
+frontend/playwright-report
+frontend/blob-report
+frontend/playwright
+**/*.tsbuildinfo
+.vite
+
+# Local secrets, databases, archives, tests, and docs
+.env
+.env.*
+.local-privacy-denylist.txt
+data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+dist-package
+*.zip
+*.tar.gz
+*.log
+*.tmp
+tests
+*.md
+Makefile

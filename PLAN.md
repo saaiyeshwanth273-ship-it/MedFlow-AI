@@ -10,7 +10,7 @@
   - **P1**: Post-redistribution Procurement Planning, all 9 WCAG 2.2 AA React/TypeScript views served directly from FastAPI, full automated + manual accessibility verification (vitest-axe + token-contrast checker + Playwright axe + keyboard walkthrough).
   - **Hardening**: Full transitive dependency lockfiles, `scripts/tasks.py` cross-platform runner (+ thin `Makefile` wrapper), forecast backtesting & interval-coverage tests, frontend coverage, `scripts/benchmark.py`, `scripts/secret_scan.py` (with local uncommitted privacy denylist + build-artefact/git-metadata checks), GitHub Actions CI, and the Hostile External Final Review Protocol.
 - **Explicitly Cut (Out of Scope by Decision)**:
-  - CSV import/export, What-If simulation, and Docker/docker-compose (P2 items removed so P0 + P1 + hardening reach production-grade quality without scope bloat).
+  - CSV import/export, What-If simulation, and `docker-compose` (P2 items removed so P0 + P1 + hardening reach production-grade quality without scope bloat; a standalone multi-stage `Dockerfile` + `scripts/cloudrun_entrypoint.py` was later added on explicit user request solely for Google Cloud Run deployment).
 
 ### Non-Negotiable Constraints
 - **Simulated data only**: Zero patient data (no PHI/PII of patients in any table, schema, API payload, log, or UI view).

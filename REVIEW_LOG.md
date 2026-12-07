@@ -256,3 +256,16 @@ Every phase records exact commands executed, real tool output summaries, issues 
   - `py -3 scripts/tasks.py security` -> **EXIT=0** (`bandit` 0, `pip-audit` 0, `npm audit` 0, `secret_scan.py` 0)
   - `py -3 scripts/tasks.py benchmark` -> **EXIT=0** (`280` active pairs: cold recompute min `1.775 s` / median `1.883 s` / max `2.022 s` `< 5.0 s`; cached `/api/v1/dashboard` p50 `3.06 ms` / p95 `4.84 ms` / p99 `6.37 ms` `< 300 ms`)
   - Temporary extracted-archive directory deleted immediately after verification.
+
+
+---
+
+## Google Cloud Run Packaging Pass (User-Requested Standalone Container)
+
+- Added hardened multi-stage `Dockerfile` (`node:24-slim` SPA builder -> non-root `python:3.12-slim` runtime), `.dockerignore`, and `scripts/cloudrun_entrypoint.py` (in-process single-worker Uvicorn with `APP_ENV=production` fail-fast secrets, idempotent SQLite cold-start seeding with zero password logging, `PORT` override, proxy headers, `server_header=False`).
+- Added `tests/unit/test_cloudrun_entrypoint.py` (`4` unit tests verifying idempotency, zero password stdout/stderr leakage, Cloud Run port/proxy config, and Dockerfile/`.dockerignore` security hygiene).
+- Verification executed on Windows x64 (Python `3.14.6`, Node `v26.13.0`):
+  - `scripts/tasks.py lint` -> **EXIT=0** (`ruff format --check` 97 files, `ruff check` 0, `check_function_length.py` 0 violations across 77 files, `mypy` 0 errors across 89 files, `eslint` 0, `tsc` 0).
+  - `pytest -c backend/pyproject.toml --cov=app --cov-report=term-missing` -> **`97 passed in 49.10s`** (0 warnings, **`94.13%`** total `app/` coverage).
+  - `scripts/check_contrast.py` -> **`24/24 PASS`**; `bandit -r backend/app -ll -q` -> **0 issues**; `scripts/secret_scan.py` -> **0 file findings, 0 git findings**; `npm run test:coverage` -> **`26/26 passed`** (`93.33%` stmts / `81.43%` branches).
+  - Local `docker build` / `docker run`: **NOT RUN** (Docker Desktop not installed locally; container image is built remotely by Google Cloud Build / Cloud Run).
