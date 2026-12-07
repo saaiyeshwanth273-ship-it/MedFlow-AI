@@ -239,3 +239,20 @@ Every phase records exact commands executed, real tool output summaries, issues 
 - **`scripts/tasks.py e2e`**: **`1 passed (25.0 s)`**, 0 WCAG 2.2 AA violations, dark-header focus contrast `>= 3.0:1`, `prefers-reduced-motion` PASS, `forced-colors` PASS, 200% (`640px`) & 400% (`320px`) zoom reflow PASS, 0 CSP/console errors.
 - **`scripts/tasks.py security`**: `bandit -r backend/app -ll` -> **0 issues** across `8,505` LOC (`0` `#nosec`); `pip-audit -r backend/requirements.txt` -> **No known vulnerabilities found**; `npm audit --audit-level=moderate` -> **0 vulnerabilities**; `scripts/secret_scan.py` -> **0 findings**.
 - **`scripts/tasks.py lint`**: `ruff format --check` (`95` files), `ruff check` (`0`), `check_function_length.py` (`0` violations across `77` files), `mypy` (`0` errors across `88` files), `eslint src` (`0`), `tsc --noEmit` (`0`).
+
+### 5. Final Packaging, Privacy & Clean Extracted-Archive Verification (Task 7)
+- `git log --format='%an %ae %cn %ce' | sort -u` -> single unique placeholder identity (`MedFlow Maintainer maintainer@medflow.example MedFlow Maintainer maintainer@medflow.example`).
+- `scripts/tasks.py clean` + `scripts/tasks.py package` -> built `dist-package/medflow-ai-submission.zip` from `git archive HEAD` (`196` tracked entries):
+  - Forbidden entries (`.git`, `__pycache__`, `.pyc`, `.coverage`, `node_modules`, `dist`, `.env`, `*.db`): `0`
+  - CRLF text files inside extracted archive: `0` (100% LF via `.gitattributes`)
+  - `.local-privacy-denylist.txt` present in repo root: `False`; audited extracted archive + `.git/config` + `git log` via `scripts/secret_scan.py --check-artefacts` with ephemeral derived local-identity denylist (`4` terms, deleted immediately afterward) -> `File findings: 0 | Git findings: 0` (`SCAN_EXIT=0`).
+- **Full 8-step verification from extracted submission zip in a fresh folder (Windows x64, Python `3.14.6`, Node `v26.13.0`)**:
+  - `py -3 scripts/tasks.py setup` -> **EXIT=0**
+  - `py -3 scripts/tasks.py seed` -> **EXIT=0**
+  - `py -3 scripts/tasks.py build-frontend` -> **EXIT=0**
+  - `py -3 scripts/tasks.py lint` -> **EXIT=0**
+  - `py -3 scripts/tasks.py test` -> **EXIT=0** (`93/93` backend, `24/24` contrast, `26/26` frontend)
+  - `py -3 scripts/tasks.py e2e` -> **EXIT=0** (`1 passed`, `22.3 s`)
+  - `py -3 scripts/tasks.py security` -> **EXIT=0** (`bandit` 0, `pip-audit` 0, `npm audit` 0, `secret_scan.py` 0)
+  - `py -3 scripts/tasks.py benchmark` -> **EXIT=0** (`280` active pairs: cold recompute min `1.775 s` / median `1.883 s` / max `2.022 s` `< 5.0 s`; cached `/api/v1/dashboard` p50 `3.06 ms` / p95 `4.84 ms` / p99 `6.37 ms` `< 300 ms`)
+  - Temporary extracted-archive directory deleted immediately after verification.
