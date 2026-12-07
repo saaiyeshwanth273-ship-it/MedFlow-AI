@@ -4,24 +4,17 @@ from __future__ import annotations
 
 import os
 import secrets
-import sys
 from datetime import date
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-BACKEND_DIR = ROOT / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from sqlalchemy import select  # noqa: E402
-from sqlalchemy.orm import Session  # noqa: E402
-
-from app.core.config import Settings, get_settings  # noqa: E402
-from app.core.security import hash_password  # noqa: E402
-from app.db.models import User  # noqa: E402
-from app.db.session import build_engine, create_session_factory, init_db  # noqa: E402
-from app.domain.simulator import generate_demo_scenario, generate_main_network  # noqa: E402
-from app.repositories.seed_repo import persist_scenario  # noqa: E402
+from app.core.config import Settings, get_settings
+from app.core.security import hash_password
+from app.db.models import User
+from app.db.session import build_engine, create_session_factory, init_db
+from app.domain.simulator import generate_demo_scenario, generate_main_network
+from app.repositories.seed_repo import persist_scenario
 
 
 def _resolve_password(env_var: str) -> tuple[str, bool]:

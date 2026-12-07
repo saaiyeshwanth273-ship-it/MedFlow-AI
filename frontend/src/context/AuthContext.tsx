@@ -7,13 +7,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api } from "../api/client";
+import { api, registerUnauthorizedHandler } from "../api/client";
 import type { UserProfile } from "../api/types";
 
 interface AuthState {
   user: UserProfile | null;
   asOfDate: string | null;
   loading: boolean;
+  sessionMessage: string | null;
+  clearSessionMessage: () => void;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -25,6 +27,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [asOfDate, setAsOfDate] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+
+  const clearSessionMessage = useCallback(() => setSessionMessage(null), []);
+
+  useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      setUser(null);
+      setAsOfDate(null);
+      setSessionMessage("Your session has expired. Please sign in again.");
+    });
+    return () => registerUnauthorizedHandler(null);
+  }, []);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -64,6 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (username: string, password: string) => {
       const profile = await api.login(username, password);
+      setSessionMessage(null);
       setUser(profile);
       await refreshSession();
     },
@@ -74,14 +89,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.logout();
     } finally {
+      setSessionMessage(null);
       setUser(null);
       setAsOfDate(null);
     }
   }, []);
 
   const value = useMemo<AuthState>(
-    () => ({ user, asOfDate, loading, login, logout, refreshSession }),
-    [user, asOfDate, loading, login, logout, refreshSession],
+    () => ({
+      user,
+      asOfDate,
+      loading,
+      sessionMessage,
+      clearSessionMessage,
+      login,
+      logout,
+      refreshSession,
+    }),
+    [user, asOfDate, loading, sessionMessage, clearSessionMessage, login, logout, refreshSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

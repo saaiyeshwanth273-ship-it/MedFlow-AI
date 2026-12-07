@@ -133,6 +133,26 @@ def _prepare_proposed_transfer(
     return proposal, batch_orm
 
 
+def _reserve_and_mark_approved(
+    prop_repo: ProposalRepository,
+    proposal: TransferProposal,
+    batch_orm: StockBatch,
+    actor: User,
+    decision_note: str,
+) -> None:
+    prop_repo.cas_reserve_batch_units(
+        batch_id=batch_orm.id, expected_version=batch_orm.version, reserve_qty=proposal.quantity
+    )
+    prop_repo.cas_transition_transfer(
+        proposal_id=proposal.id,
+        expected_version=proposal.version,
+        expected_status="PROPOSED",
+        new_status="APPROVED",
+        decided_by_user_id=actor.id,
+        decision_note=decision_note or "Approved by supply officer.",
+    )
+
+
 def approve_transfer_proposal(
     db: Session,
     *,
@@ -157,17 +177,7 @@ def approve_transfer_proposal(
         audit_action="TRANSFER_APPROVAL_BLOCKED",
         error_prefix="Approval blocked by live constraint check",
     )
-    prop_repo.cas_reserve_batch_units(
-        batch_id=batch_orm.id, expected_version=batch_orm.version, reserve_qty=proposal.quantity
-    )
-    prop_repo.cas_transition_transfer(
-        proposal_id=proposal.id,
-        expected_version=proposal.version,
-        expected_status="PROPOSED",
-        new_status="APPROVED",
-        decided_by_user_id=actor.id,
-        decision_note=decision_note or "Approved by supply officer.",
-    )
+    _reserve_and_mark_approved(prop_repo, proposal, batch_orm, actor, decision_note)
     return _commit_and_serialize(
         db,
         proposal,

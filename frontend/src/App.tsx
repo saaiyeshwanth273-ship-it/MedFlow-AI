@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
 import { StatusBanner } from "./components/StatusBanner";
 import { useAuth } from "./context/AuthContext";
@@ -27,8 +28,9 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 export function App() {
   return (
-    <Suspense fallback={<StatusBanner kind="info" message="Loading view..." />}>
-      <Routes>
+    <ErrorBoundary>
+      <Suspense fallback={<StatusBanner kind="info" message="Loading view..." />}>
+        <Routes>
         <Route element={<Layout />}>
           <Route path="/login" element={<LoginPage />} />
           <Route
@@ -97,7 +99,8 @@ export function App() {
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
-      </Routes>
-    </Suspense>
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
   );
 }

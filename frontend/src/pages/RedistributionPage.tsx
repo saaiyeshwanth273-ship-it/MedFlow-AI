@@ -33,6 +33,9 @@ export default function RedistributionPage() {
   } | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = `${statusFilter}|${page}`;
+  const loading = loadedKey !== requestKey;
 
   const loadProposals = useCallback(async () => {
     try {
@@ -65,6 +68,7 @@ export default function RedistributionPage() {
         if (!active) return;
         setItems(res.items);
         setTotal(res.total);
+        setLoadedKey(requestKey);
       })
       .catch((err: unknown) => {
         if (active) {
@@ -72,12 +76,13 @@ export default function RedistributionPage() {
             kind: "error",
             msg: err instanceof ApiError ? err.message : "Failed to load transfer proposals.",
           });
+          setLoadedKey(requestKey);
         }
       });
     return () => {
       active = false;
     };
-  }, [statusFilter, page]);
+  }, [statusFilter, page, requestKey]);
 
   const handleGenerate = async () => {
     setBusy(true);
@@ -134,6 +139,7 @@ export default function RedistributionPage() {
       </p>
 
       {banner && <StatusBanner kind={banner.kind} message={banner.msg} />}
+      {loading && !banner && <StatusBanner kind="info" message="Loading transfer proposals..." />}
 
       <div className="card filter-bar">
         <div className="field-group">

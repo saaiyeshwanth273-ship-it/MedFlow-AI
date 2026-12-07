@@ -29,9 +29,14 @@ export class ApiError extends Error {
 }
 
 let inMemoryCsrfToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setCsrfToken(token: string | null): void {
   inMemoryCsrfToken = token;
+}
+
+export function registerUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
 }
 
 function readCsrfCookie(): string | null {
@@ -77,8 +82,20 @@ async function request<T>(
   }
 
   const text = await resp.text();
-  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+  }
   if (!resp.ok) {
+    if (resp.status === 401 && path !== "/api/v1/auth/login" && path !== "/api/v1/auth/me") {
+      setCsrfToken(null);
+      unauthorizedHandler?.();
+      throw new ApiError(401, "SESSION_EXPIRED", "Your session has expired. Please sign in again.");
+    }
     const code = typeof parsed.code === "string" ? parsed.code : "API_ERROR";
     const msg = typeof parsed.message === "string" ? parsed.message : "Request failed.";
     throw new ApiError(resp.status, code, msg);

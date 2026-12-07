@@ -36,6 +36,9 @@ export default function StockoutRiskPage() {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selectedProj, setSelectedProj] = useState<StockoutProjectionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = `${facilityFilter}|${riskFilter}|${debouncedSearch}|${sortBy}|${sortDir}|${page}`;
+  const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     api
@@ -62,15 +65,19 @@ export default function StockoutRiskPage() {
         setItems(res.items);
         setTotal(res.total);
         setError(null);
+        setLoadedKey(requestKey);
         announce(`Loaded ${res.items.length} of ${res.total} stockout risk records.`);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof ApiError ? err.message : "Failed to load stockout risks.");
+        if (active) {
+          setError(err instanceof ApiError ? err.message : "Failed to load stockout risks.");
+          setLoadedKey(requestKey);
+        }
       });
     return () => {
       active = false;
     };
-  }, [facilityFilter, riskFilter, debouncedSearch, sortBy, sortDir, page, announce]);
+  }, [facilityFilter, riskFilter, debouncedSearch, sortBy, sortDir, page, requestKey, announce]);
 
   const toggleSort = useCallback(
     (col: SortKey) => {
@@ -105,10 +112,11 @@ export default function StockoutRiskPage() {
       <h1>Predictive Stockout Risk</h1>
       <p className="page-subtitle">
         Adaptive demand forecasting (damped Holt-Winters, Croston-SBA, EWMA) with FEFO usable-only
-        depletion and 1,000-trial seeded Monte Carlo stockout probability.
+        depletion and 500-trial seeded Monte Carlo stockout probability.
       </p>
 
       {error && <StatusBanner kind="error" message={error} />}
+      {loading && !error && <StatusBanner kind="info" message="Loading stockout risk predictions..." />}
 
       <div className="card filter-bar" role="search" aria-label="Filter stockout risk records">
         <div className="field-group">
@@ -219,7 +227,12 @@ export default function StockoutRiskPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => (
+              {!loading && items.length === 0 ? (
+                <tr>
+                  <td colSpan={8}>No stockout risk records match the current filters.</td>
+                </tr>
+              ) : (
+                items.map((row) => (
                 <tr key={`${row.facility_id}-${row.medicine_id}`}>
                   <td>{row.facility_name}</td>
                   <td>{row.medicine_name}</td>
@@ -260,9 +273,10 @@ export default function StockoutRiskPage() {
                     >
                       Inspect chart
                     </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

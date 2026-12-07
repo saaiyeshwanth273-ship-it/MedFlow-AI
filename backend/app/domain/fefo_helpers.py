@@ -118,3 +118,29 @@ def simulate_receiver_consumable_before_expiry(
 def add_days(base_date: date, days: int) -> date:
     """Pure calendar helper returning base_date shifted by integer days."""
     return base_date + timedelta(days=days)
+
+
+def resolve_on_order_day(lead_time: LeadTimeInput, as_of_date: date, horizon: int) -> int | None:
+    """Return 1-indexed arrival day within horizon for an in-transit supplier order, else None."""
+    exp = lead_time.expected_delivery_date
+    if lead_time.on_order_quantity > 0 and exp is not None and exp > as_of_date:
+        delta = (exp - as_of_date).days
+        return delta if 1 <= delta <= horizon else None
+    return None
+
+
+def _format_percentile(val: float, horizon: int) -> tuple[float | None, bool]:
+    if not math.isfinite(val) or val > float(horizon):
+        return None, True
+    return round(val, 2), False
+
+
+def summarize_percentiles(
+    r10: float, r50: float, r90: float, horizon: int
+) -> tuple[float | None, float | None, float | None, bool, bool, bool, str]:
+    """Convert raw P10/P50/P90 stockout days into right-censored values and display label."""
+    p10, c10 = _format_percentile(r10, horizon)
+    p50, c50 = _format_percentile(r50, horizon)
+    p90, c90 = _format_percentile(r90, horizon)
+    lbl = f"No stockout within {horizon}-day horizon" if (c50 or p50 is None) else f"{p50:.1f} days"
+    return p10, p50, p90, c10, c50, c90, lbl

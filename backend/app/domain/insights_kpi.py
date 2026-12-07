@@ -250,3 +250,18 @@ def aggregate_kpis(
         potential_stockouts_prevented=pot_prev,
         risk_counts=counts,
     )
+
+
+def compute_approved_inbound_and_storage(
+    transfers: list[PersistedTransferSummary],
+    stockout_risks: dict[tuple[int, int], StockoutRiskResult],
+) -> tuple[dict[tuple[int, int], int], dict[int, int]]:
+    """Aggregate approved inbound transfer units per pair and usable storage per facility."""
+    approved_inbound: dict[tuple[int, int], int] = defaultdict(int)
+    for tr in transfers:
+        if tr.status == "APPROVED":
+            approved_inbound[(tr.to_facility_id, tr.medicine_id)] += tr.quantity
+    storage_used: dict[int, int] = defaultdict(int)
+    for (fid, _mid), risk in stockout_risks.items():
+        storage_used[fid] += risk.usable_stock
+    return approved_inbound, storage_used

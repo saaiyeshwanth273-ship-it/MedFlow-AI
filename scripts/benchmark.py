@@ -11,17 +11,11 @@ import time
 from datetime import date
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-BACKEND_DIR = ROOT / "backend"
-for _p in (str(ROOT), str(BACKEND_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+from fastapi.testclient import TestClient
 
-from fastapi.testclient import TestClient  # noqa: E402
-
-from app.core.config import Settings  # noqa: E402
-from app.main import create_app  # noqa: E402
-from scripts.seed import seed_database  # noqa: E402
+from app.core.config import Settings
+from app.main import create_app
+from scripts.seed import seed_database
 
 TARGET_RECOMPUTE_SECONDS = 5.0
 TARGET_DASHBOARD_P95_MS = 300.0

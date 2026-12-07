@@ -1,13 +1,15 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { ApiError } from "../api/client";
 import { StatusBanner } from "../components/StatusBanner";
 import { useAuth } from "../context/AuthContext";
+import { useLiveAnnouncer } from "../context/LiveAnnouncerContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 
 export default function LoginPage() {
   useDocumentTitle("Sign In");
-  const { user, login } = useAuth();
+  const { user, sessionMessage, clearSessionMessage, login } = useAuth();
+  const { announce } = useLiveAnnouncer();
   const navigate = useNavigate();
   const usernameId = useId();
   const passwordId = useId();
@@ -17,6 +19,12 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (sessionMessage) {
+      announce(sessionMessage);
+    }
+  }, [sessionMessage, announce]);
 
   if (user) {
     return <Navigate to="/" replace />;
@@ -30,6 +38,7 @@ export default function LoginPage() {
     }
     setSubmitting(true);
     setErrorMsg(null);
+    clearSessionMessage();
     try {
       await login(username.trim(), password);
       navigate("/", { replace: true });
@@ -49,6 +58,7 @@ export default function LoginPage() {
         Medicine Supply Intelligence Platform (simulated data only; no patient data).
       </p>
 
+      {sessionMessage && !errorMsg && <StatusBanner kind="info" message={sessionMessage} />}
       {errorMsg && (
         <div id={errorId}>
           <StatusBanner kind="error" message={errorMsg} />

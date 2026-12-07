@@ -9,7 +9,7 @@ from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
 from app.db.models import StockBatch, TransferProposal, User
 from app.domain.config import DEFAULT_DOMAIN_CONFIG
 from app.domain.redistribution import TransferCheckContext, validate_transfer_constraints
-from app.domain.types import BatchInput
+from app.domain.types import BatchInput, FacilityInput, MedicineInput
 from app.services.analytics_service import AnalyticsService, CachedAnalysis
 from app.services.audit_service import record_audit_event
 
@@ -63,6 +63,41 @@ def _batch_orm_to_input(batch_orm: StockBatch) -> BatchInput:
     )
 
 
+def _resolve_live_route(
+    analysis: CachedAnalysis, donor_fid: int, receiver_fid: int, medicine_id: int
+) -> tuple[dict[int, FacilityInput], dict[int, MedicineInput], tuple[float, float]]:
+    loaded, snap = analysis.loaded, analysis.snapshot
+    fac_map = {f.id: f for f in loaded.facilities}
+    med_map = {m.id: m for m in loaded.medicines}
+    if donor_fid not in fac_map or receiver_fid not in fac_map or medicine_id not in med_map:
+        raise NotFoundError("Referenced facility or medicine not found.")
+    if (donor_fid, medicine_id) not in snap.stockout_risks or (
+        receiver_fid,
+        medicine_id,
+    ) not in snap.stockout_risks:
+        raise ConflictError("Insufficient scenario metadata for pair.", code="PAIR_UNAVAILABLE")
+    dist_info = loaded.distances.get((donor_fid, receiver_fid))
+    if dist_info is None:
+        raise ConflictError("No route distance found between facilities.", code="NO_ROUTE")
+    return fac_map, med_map, dist_info
+
+
+def _receiver_inventory_state(
+    analysis: CachedAnalysis, receiver_fid: int, medicine_id: int
+) -> tuple[list[BatchInput], int]:
+    rec_batches = [
+        b
+        for b in analysis.loaded.batches
+        if b.facility_id == receiver_fid and b.medicine_id == medicine_id
+    ]
+    rec_store = sum(
+        r.usable_stock
+        for (fid, _), r in analysis.snapshot.stockout_risks.items()
+        if fid == receiver_fid
+    )
+    return rec_batches, rec_store
+
+
 def build_live_transfer_context(
     *,
     analysis: CachedAnalysis,
@@ -76,23 +111,13 @@ def build_live_transfer_context(
 ) -> TransferCheckContext:
     """Assemble current-DB inputs for live re-validation of all 7 hard constraints."""
     loaded, snap = analysis.loaded, analysis.snapshot
-    fac_map, med_map = {f.id: f for f in loaded.facilities}, {m.id: m for m in loaded.medicines}
-    if donor_fid not in fac_map or receiver_fid not in fac_map or medicine_id not in med_map:
-        raise NotFoundError("Referenced facility or medicine not found.")
+    fac_map, med_map, dist_info = _resolve_live_route(
+        analysis, donor_fid, receiver_fid, medicine_id
+    )
     pair_d, pair_r = (donor_fid, medicine_id), (receiver_fid, medicine_id)
-    if pair_d not in snap.stockout_risks or pair_r not in snap.stockout_risks:
-        raise ConflictError("Insufficient scenario metadata for pair.", code="PAIR_UNAVAILABLE")
-    dist_info = loaded.distances.get((donor_fid, receiver_fid))
-    if dist_info is None:
-        raise ConflictError("No route distance found between facilities.", code="NO_ROUTE")
     extra = quantity if already_reserved_by_this_proposal else 0
     b_avail = max(0, batch_orm.quantity_on_hand - batch_orm.reserved_quantity) + extra
-    rec_batches = [
-        b for b in loaded.batches if b.facility_id == receiver_fid and b.medicine_id == medicine_id
-    ]
-    rec_store = sum(
-        r.usable_stock for (fid, _), r in snap.stockout_risks.items() if fid == receiver_fid
-    )
+    rec_batches, rec_store = _receiver_inventory_state(analysis, receiver_fid, medicine_id)
     exp = expires_on_date if isinstance(expires_on_date, type(loaded.as_of_date)) else None
     return TransferCheckContext(
         fac_map[donor_fid],
@@ -113,6 +138,27 @@ def build_live_transfer_context(
         loaded.as_of_date,
         exp,
     )
+
+
+def _audit_and_raise_violations(
+    db: Session,
+    actor: User,
+    audit_action: str,
+    proposal_id: int,
+    violations: list[str],
+    error_prefix: str,
+) -> None:
+    record_audit_event(
+        db,
+        actor=actor,
+        action=audit_action,
+        resource_type="transfer_proposal",
+        resource_id=proposal_id,
+        outcome="DENIED",
+        detail={"violations": violations},
+    )
+    db.commit()
+    raise ConflictError(f"{error_prefix}: {', '.join(violations)}", code="CONSTRAINT_VIOLATION")
 
 
 def enforce_live_transfer_constraints(
@@ -147,17 +193,7 @@ def enforce_live_transfer_constraints(
     )
     violations = validate_transfer_constraints(ctx, DEFAULT_DOMAIN_CONFIG)
     if violations:
-        record_audit_event(
-            db,
-            actor=actor,
-            action=audit_action,
-            resource_type="transfer_proposal",
-            resource_id=proposal_id,
-            outcome="DENIED",
-            detail={"violations": violations},
-        )
-        db.commit()
-        raise ConflictError(f"{error_prefix}: {', '.join(violations)}", code="CONSTRAINT_VIOLATION")
+        _audit_and_raise_violations(db, actor, audit_action, proposal_id, violations, error_prefix)
     return analysis
 
 

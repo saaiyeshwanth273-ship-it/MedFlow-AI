@@ -8,14 +8,16 @@
 
 ## Evaluator Map (Quick Inspection Guide by Criterion)
 
+*(On Windows, run `py -3 scripts/tasks.py ...` or `python scripts/tasks.py ...`; on macOS/Linux, run `python3 scripts/tasks.py ...`.)*
+
 | Criterion | Top 3 Files / Tests to Inspect | Key Verification Command |
 | --- | --- | --- |
-| **1. Code Quality** | [backend/app/domain/pipeline.py](backend/app/domain/pipeline.py), [backend/app/domain/redistribution.py](backend/app/domain/redistribution.py), [frontend/src/components/RedistributionTable.tsx](frontend/src/components/RedistributionTable.tsx) | `python scripts/tasks.py lint` (`ruff` + `mypy --strict` + `tsc` + `eslint`) |
-| **2. Security** | [backend/app/core/middleware.py](backend/app/core/middleware.py), [backend/app/core/rate_limit.py](backend/app/core/rate_limit.py), [tests/integration/test_security_controls.py](tests/integration/test_security_controls.py) | `python scripts/tasks.py security` (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) |
-| **3. Efficiency** | [backend/app/domain/forecast_models.py](backend/app/domain/forecast_models.py), [backend/app/domain/depletion.py](backend/app/domain/depletion.py), [scripts/benchmark.py](scripts/benchmark.py) | `python scripts/tasks.py benchmark` (cold recompute + cached API p95) |
-| **4. Testing** | [tests/unit/test_domain_forecast_and_backtest.py](tests/unit/test_domain_forecast_and_backtest.py), [tests/property/test_redistribution_properties.py](tests/property/test_redistribution_properties.py), [tests/integration/test_openapi_doc_drift.py](tests/integration/test_openapi_doc_drift.py) | `python scripts/tasks.py test` (`74` backend tests + `14` frontend tests + contrast) |
-| **5. Accessibility** | [scripts/check_contrast.py](scripts/check_contrast.py), [frontend/src/test/e2e/a11y.spec.ts](frontend/src/test/e2e/a11y.spec.ts), [ACCESSIBILITY.md](ACCESSIBILITY.md) | `python scripts/tasks.py e2e` (real Chromium Playwright axe + focus + zoom + media) |
-| **6. Problem Statement Alignment** | [tests/e2e/test_demo_scenario_golden.py](tests/e2e/test_demo_scenario_golden.py), [backend/app/domain/explainer.py](backend/app/domain/explainer.py), [TRACEABILITY.md](TRACEABILITY.md) | `python scripts/tasks.py seed` then `python scripts/tasks.py run` (open `/demo`) |
+| **1. Code Quality** | [backend/app/domain/pipeline.py](backend/app/domain/pipeline.py), [scripts/check_function_length.py](scripts/check_function_length.py), [frontend/src/components/ErrorBoundary.tsx](frontend/src/components/ErrorBoundary.tsx) | `py -3 scripts/tasks.py lint` / `python3 scripts/tasks.py lint` (`ruff` + AST `<=40` guard + `mypy` + `tsc` + `eslint`) |
+| **2. Security** | [backend/app/core/middleware.py](backend/app/core/middleware.py), [backend/app/core/rate_limit.py](backend/app/core/rate_limit.py), [tests/integration/test_security_controls.py](tests/integration/test_security_controls.py) | `py -3 scripts/tasks.py security` / `python3 scripts/tasks.py security` (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) |
+| **3. Efficiency** | [backend/app/domain/forecast_models.py](backend/app/domain/forecast_models.py), [backend/app/domain/depletion.py](backend/app/domain/depletion.py), [scripts/benchmark.py](scripts/benchmark.py) | `py -3 scripts/tasks.py benchmark` / `python3 scripts/tasks.py benchmark` (cold recompute + cached API p95) |
+| **4. Testing** | [tests/unit/test_domain_forecast_and_backtest.py](tests/unit/test_domain_forecast_and_backtest.py), [tests/integration/test_openapi_doc_drift.py](tests/integration/test_openapi_doc_drift.py), [frontend/src/test/robustness.test.tsx](frontend/src/test/robustness.test.tsx) | `py -3 scripts/tasks.py test` / `python3 scripts/tasks.py test` (`93` backend + `26` frontend + `24` contrast) |
+| **5. Accessibility** | [scripts/check_contrast.py](scripts/check_contrast.py), [frontend/src/test/e2e/a11y.spec.ts](frontend/src/test/e2e/a11y.spec.ts), [ACCESSIBILITY.md](ACCESSIBILITY.md) | `py -3 scripts/tasks.py e2e` / `python3 scripts/tasks.py e2e` (real Chromium Playwright axe + focus + zoom + media) |
+| **6. Problem Statement Alignment** | [tests/e2e/test_demo_scenario_golden.py](tests/e2e/test_demo_scenario_golden.py), [backend/app/domain/explainer.py](backend/app/domain/explainer.py), [TRACEABILITY.md](TRACEABILITY.md) | `py -3 scripts/tasks.py seed` then `py -3 scripts/tasks.py run` (open `/demo`) |
 
 ---
 
@@ -23,7 +25,7 @@
 
 ```mermaid
 flowchart TD
-    User["Authorized User (Supply Officer / Facility Manager / Viewer)"] --> SPA["React + TypeScript SPA (WCAG 2.2 AA, Zero Inline Styles)"]
+    User["Authorized User (Supply Officer / Facility Manager / Viewer)"] --> SPA["React + TypeScript SPA (WCAG 2.2 AA, ErrorBoundary, Zero Inline Styles)"]
     SPA -->|"Same-Origin + HttpOnly SameSite=Strict JWT + CSRF Header"| MW["FastAPI Pure ASGI Security Middleware (CSP, HSTS, Rate Limit, Body Cap)"]
     MW --> API["REST API v1 (Strict Pydantic v2, RBAC, Facility BOLA)"]
     API --> SVC["Application Services (Auth, Analytics Cache, Redistribution, Procurement, Demo)"]
@@ -38,13 +40,11 @@ FastAPI serves both `/api/v1/*` and the compiled Vite frontend bundle (`frontend
 
 ## Supported & Tested Runtimes
 
-- **Python:** Universal transitive lockfiles (`backend/requirements.txt`, `backend/requirements-dev.txt`) are compiled for **Python `3.11+`** (`uv pip compile --universal --python-version 3.11`).
-  - **Tested locally (Windows):** Python **`3.13.14`** (`74/74` backend tests passed) and Python **`3.14.6`** (`74/74` backend tests passed).
-  - **Not tested locally:** Python `3.11` and `3.12` execution (unsigned `uv`-managed CPython binaries are blocked by Windows Application Control on the verification host) and Linux/macOS/WSL execution (WSL is not installed on the verification host).
-- **Node.js:** `frontend/package.json` sets `"engines": { "node": "^22.22.2 || ^24.15.0 || >=26.0.0" }` (Node 20 is incompatible with `vitest@5.1.2` and `jsdom@31.0.1`).
-  - **Tested locally (Windows):** Node **`26.13.0`** / `npm 11.20.0` (`npm ci`, `tsc`, `eslint`, `vitest`, `vite build`, Playwright Chromium).
-  - **Not tested locally:** Node `22.x` and `24.x` (not installed on the verification host).
-- **GitHub Actions CI (`.github/workflows/ci.yml`):** Includes `backend`, `frontend`, and `e2e` jobs matching the verified local commands, but **has not been executed remotely on GitHub Actions**.
+- **Python (`>= 3.11`, enforced by `scripts/tasks.py setup` preflight):** Universal transitive lockfiles (`backend/requirements.txt`, standalone `backend/requirements-dev.txt`) are compiled via `uv pip compile --universal --python-version 3.11`.
+  - **Tested locally on Windows x64:** **Python `3.11.9`**, **`3.12.10`**, **`3.13.14`**, and **`3.14.6`** — all **4** passed **`93/93`** backend tests from fresh virtualenvs installed with standalone `backend/requirements-dev.txt`.
+- **Node.js (`^22.22.2 || ^24.15.0 || >=26.0.0`, enforced by `scripts/tasks.py setup` preflight):** `frontend/package.json` excludes unsupported Node 20 (incompatible with `vitest@5.1.2` and `jsdom@31.0.1`).
+  - **Tested locally on Windows x64:** **Node `v22.23.5`**, **`v24.23.0`**, and **`v26.13.0`** (`npm 11.20.0`) — all **3** passed `npm ci`, `npm run build`, and **`26/26`** Vitest + axe tests (`93.33%` statements / `81.43%` branches).
+- **NOT RUN locally:** Linux / macOS / WSL execution (WSL is not installed on the verification host), GNU `make`, and remote GitHub Actions CI (`.github/workflows/ci.yml` defines `backend` on Python `3.11`/`3.12`, `frontend` on Node `22`/`24`, and `e2e` matching local commands, and has **NOT been run remotely**).
 
 ---
 
@@ -74,23 +74,23 @@ Open **`http://127.0.0.1:8000`** and sign in with one of the one-time generated 
 **Windows PowerShell:**
 ```powershell
 py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+.venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt
 Push-Location frontend; npm ci; npm run build; Pop-Location
-.venv\Scripts\python.exe scripts/seed.py
+$env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m scripts.seed
 $env:PYTHONPATH="backend"; .venv\Scripts\python.exe -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
 **macOS / Linux:**
 ```bash
-python3 -m venv .venv && .venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+python3 -m venv .venv && .venv/bin/python -m pip install -r backend/requirements-dev.txt
 (cd frontend && npm ci && npm run build)
-.venv/bin/python scripts/seed.py
+PYTHONPATH=backend .venv/bin/python -m scripts.seed
 PYTHONPATH=backend .venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-### Option C — Makefile (Thin Wrapper, Untested via GNU `make`)
+### Option C — Makefile (Thin Wrapper, NOT RUN via GNU `make`)
 
-> **Note:** GNU `make` was not installed on the Windows verification host, so `Makefile` was not executed directly; it is a thin wrapper delegating every target (`setup`, `seed`, `build-frontend`, `run`, `test`, `e2e`, `lint`, `security`, `benchmark`, `package`, `clean`) to `scripts/tasks.py`.
+> **Note:** GNU `make` was not installed on the Windows verification host, so `Makefile` was **NOT executed locally**; it is a thin wrapper delegating every target (`setup`, `seed`, `build-frontend`, `run`, `test`, `e2e`, `lint`, `security`, `benchmark`, `package`, `clean`) to `scripts/tasks.py`.
 
 ```bash
 make setup
@@ -102,17 +102,15 @@ make run
 
 ## Verification & Quality Commands
 
-*(On Windows, substitute `py -3` or `python` for `python3`.)*
-
-| Task | Command (`scripts/tasks.py`) | What It Runs |
-| --- | --- | --- |
-| Format, lint & strict typecheck | `python3 scripts/tasks.py lint` | `ruff format --check`, `ruff check`, `mypy --strict` on `domain/`, `eslint`, `tsc --noEmit` |
-| Full unit/property/integration/golden + coverage + contrast | `python3 scripts/tasks.py test` | `pytest -c backend/pyproject.toml --cov=app --cov-branch`, `check_contrast.py` (24 pairs), `npm run test:coverage` |
-| Real Chromium Playwright E2E & WCAG 2.2 AA audit | `python3 scripts/tasks.py e2e` | Isolated temp DB -> seed -> start FastAPI -> run Playwright (`axe`, focus contrast, reduced-motion, forced-colors, 200%/400% zoom) -> tear down |
-| Security & secret/hygiene audit | `python3 scripts/tasks.py security` | `bandit`, `pip-audit`, `npm audit`, `secret_scan.py` |
-| Performance benchmark | `python3 scripts/tasks.py benchmark` | Cold 280-pair analytics recompute + 100 cached `/api/v1/dashboard` requests |
-| Clean submission archive + privacy scan | `python3 scripts/tasks.py package` | `git archive HEAD` -> extract -> `secret_scan.py --check-artefacts` (no `.git`, no ignored files) |
-| Clean caches, build & DB artefacts | `python3 scripts/tasks.py clean` | Removes `__pycache__`, `.coverage`, caches, `frontend/dist`, local `data/*.db*`, `dist-package` |
+| Task | Windows (`py -3` / `python`) | macOS / Linux (`python3`) | What It Runs |
+| --- | --- | --- | --- |
+| Format, lint, AST guard & typecheck | `py -3 scripts/tasks.py lint` | `python3 scripts/tasks.py lint` | `ruff format --check`, `ruff check`, `check_function_length.py` (`<=40` lines), `mypy` (`backend/app` + `tests`), `eslint`, `tsc --noEmit` |
+| Full tests + coverage + contrast | `py -3 scripts/tasks.py test` | `python3 scripts/tasks.py test` | `pytest --cov=app --cov-branch`, `check_contrast.py` (24 pairs), `npm run test:coverage` |
+| Real Chromium Playwright E2E & a11y | `py -3 scripts/tasks.py e2e` | `python3 scripts/tasks.py e2e` | Isolated temp DB -> seed -> start FastAPI -> Playwright (`axe`, dark-header focus contrast, reduced-motion, forced-colors, 200%/400% zoom) -> tear down |
+| Security & secret/hygiene audit | `py -3 scripts/tasks.py security` | `python3 scripts/tasks.py security` | `bandit`, `pip-audit`, `npm audit`, `secret_scan.py` |
+| Performance benchmark | `py -3 scripts/tasks.py benchmark` | `python3 scripts/tasks.py benchmark` | `python -m scripts.benchmark` (cold 280-pair recompute + 100 cached `/api/v1/dashboard` requests) |
+| Clean submission archive + privacy scan | `py -3 scripts/tasks.py package` | `python3 scripts/tasks.py package` | `git archive HEAD` -> extract -> `secret_scan.py --check-artefacts` (LF endings, no `.git`, no ignored files) |
+| Clean caches, build & DB artefacts | `py -3 scripts/tasks.py clean` | `python3 scripts/tasks.py clean` | Removes `__pycache__`, `.coverage`, caches, `frontend/dist`, local `data/*.db*`, `dist-package` |
 
 ---
 
@@ -147,16 +145,17 @@ All intelligence runs locally in a strict 7-stage deterministic pipeline anchore
 
 ---
 
-## Measured Verification Results
+## Measured Verification Results (Windows x64)
 
-| Check | Measured Result |
-| --- | --- |
-| Backend Tests & Coverage (`pytest --cov=app --cov-branch`, warnings-as-errors) | **74/74 passed** (0 warnings) on Python **3.14.6** and **3.13.14**; **93.90% total** branch+statement coverage; **`app/domain/` 98.73% aggregate** (lowest module `redistribution.py`: `90.62%`, all 20 modules `>= 90%`) |
-| Frontend Tests & Coverage (`vitest run --coverage`) | **14/14 passed** on Node **26.13.0**; **81.81% statements / 83.68% lines** (`96.03%` on `src/components/`), **0 axe violations** across all 9 views |
-| Real Chromium Playwright E2E (`scripts/tasks.py e2e`) | **1/1 passed** (`22.4 s`), **0 WCAG 2.2 AA violations**, dark-header focus-ring contrast `>= 3.0:1`, `prefers-reduced-motion` PASS, `forced-colors` PASS, `200%` (`640px`) & `400%` (`320px`) reflow PASS, **0 CSP/console errors** |
-| WCAG 2.2 AA Static Token Contrast (`check_contrast.py`) | **24/24 PASS** (`4.76:1` to `17.74:1`, including all 6 focus-ring surfaces) |
-| Static & Dependency Security (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) | **0 Bandit issues**, **0 Python CVEs**, **0 npm vulnerabilities**, **0 secret/artefact leaks** |
-| Analytics & API Benchmark (`benchmark.py`, 280 active pairs) | Full cold recompute: **2.150 s median** (`1.877–2.474 s`, target `< 5.0 s`); Cached `/api/v1/dashboard` (100 reqs): **5.88 ms p95** (target `< 300 ms`) |
+| Check | Platform Measured | Measured Result |
+| --- | --- | --- |
+| Backend Tests & Coverage (`pytest --cov=app --cov-branch`, warnings-as-errors) | Windows x64 — Python `3.14.6` (plus `93/93` on `3.11.9`, `3.12.10`, `3.13.14`) | **93/93 passed** (0 warnings); **94.16% total `app/`** (`3,513/3,667` stmts, `452/544` branches); **`app/domain/` 98.88% aggregate** (`1,476/1,486` stmts, `292/302` branches, 20 files; lowest `forecast_models.py`: `93.81%`) |
+| Frontend Tests & Coverage (`vitest run --coverage`) | Windows x64 — Node `v26.13.0` (plus `26/26` on `v22.23.5` & `v24.23.0`) | **26/26 passed** (5 files); **93.33% statements / 81.43% branches / 94.16% functions / 94.55% lines** (`src/api/client.ts`: `98.66%` stmts, `src/components/`: `99.08%` stmts); **0 axe violations** across all views, `ErrorBoundary`, 401 redirect, RBAC, empty & error states |
+| Real Chromium Playwright E2E (`scripts/tasks.py e2e`) | Windows x64 — Python `3.14.6`, Node `v26.13.0`, Chromium | **1/1 passed** (`25.0 s`), **0 WCAG 2.2 AA violations**, dark-header focus contrast `>= 3.0:1`, `prefers-reduced-motion` PASS, `forced-colors` PASS, `200%` (`640px`) & `400%` (`320px`) reflow PASS, **0 CSP/console errors** |
+| WCAG 2.2 AA Static Token Contrast (`check_contrast.py`) | Windows x64 — Python `3.14.6` | **24/24 PASS** (`4.76:1` to `17.74:1`, including all 6 focus-ring surfaces) |
+| Lint, Strict Types & Function Length (`scripts/tasks.py lint`) | Windows x64 — Python `3.14.6`, Node `v26.13.0` | `ruff` 95 files clean; `check_function_length.py`: **0 violations** (`<= 40` physical lines across 77 `backend/app/` files); `mypy`: **0 errors** across 88 files (`backend/app` + `tests`); `0` `# type: ignore`; `0` `# noqa: E402`; `eslint` & `tsc` 0 errors |
+| Static & Dependency Security (`bandit`, `pip-audit`, `npm audit`, `secret_scan.py`) | Windows x64 — Python `3.14.6`, Node `v26.13.0` | **0 Bandit issues** (`8,505` LOC, `0` `#nosec`), **0 Python CVEs**, **0 npm vulnerabilities**, **0 secret/artefact/privacy leaks** |
+| Analytics & API Benchmark (`python -m scripts.benchmark`, 3 uncontended runs, 280 pairs) | Windows x64 — Python `3.14.6` | Cold recompute median across 3 runs: **2.025 s** (`1.856–2.180 s`, target `< 5.0 s`); Cached `/api/v1/dashboard` p95 median across 3 runs: **5.12 ms** (`4.35–5.46 ms`, target `< 300 ms`) |
 
 ---
 
@@ -179,8 +178,8 @@ All 25 `/api/v1` endpoints below are checked against the live FastAPI OpenAPI sc
 - **Project Documentation:**
   - [PLAN.md](PLAN.md) — Architecture, data model, API surface, algorithms, and approved amendments
   - [ASSUMPTIONS.md](ASSUMPTIONS.md) — Domain, statistical, operational, and scope assumptions
-  - [SECURITY.md](SECURITY.md) — STRIDE threat model, OWASP Top 10 / API Top 10 mapping, honest limitations
+  - [SECURITY.md](SECURITY.md) — STRIDE threat model, OWASP Top 10 / API Top 10 mapping, lockout trade-offs, honest limitations
   - [ACCESSIBILITY.md](ACCESSIBILITY.md) — Automated/agent-driven vs. human WCAG 2.2 AA matrix & checklist
   - [TRACEABILITY.md](TRACEABILITY.md) — 1:1 requirement-to-code-to-API-to-test-to-UI mapping
   - [REVIEW_LOG.md](REVIEW_LOG.md) — Phase-by-phase executed commands, results, and root-cause fixes
-  - [FINAL_REVIEW.md](FINAL_REVIEW.md) — Hostile external audit across all 6 evaluation criteria and explicit untested-items list
+  - [FINAL_REVIEW.md](FINAL_REVIEW.md) — Hostile external audit across all 6 evaluation criteria and explicit NOT RUN list

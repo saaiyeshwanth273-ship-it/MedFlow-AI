@@ -184,6 +184,23 @@ def _impute_missing_days(
     return imputed, extra_flags
 
 
+def _history_flags(obs_days: int, is_int: bool, config: DomainConfig) -> list[str]:
+    if obs_days < config.min_history_days:
+        return ["INSUFFICIENT_HISTORY"]
+    return ["INTERMITTENT_DEMAND"] if is_int else []
+
+
+def _window_points(
+    points: list[ConsumptionPoint], as_of_date: date, config: DomainConfig
+) -> dict[date, float]:
+    earliest = as_of_date - timedelta(days=config.history_lookback_days - 1)
+    return {
+        pt.consumption_date: float(pt.quantity_consumed)
+        for pt in points
+        if earliest <= pt.consumption_date <= as_of_date
+    }
+
+
 def prepare_daily_series(
     *,
     facility_id: int,
@@ -193,12 +210,7 @@ def prepare_daily_series(
     config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
 ) -> PreparedSeries:
     """Align consumption records to a daily grid and apply explicit missing-day rules."""
-    earliest = as_of_date - timedelta(days=config.history_lookback_days - 1)
-    by_date = {
-        pt.consumption_date: float(pt.quantity_consumed)
-        for pt in points
-        if earliest <= pt.consumption_date <= as_of_date
-    }
+    by_date = _window_points(points, as_of_date, config)
     if not by_date:
         empty = np.array([], dtype=np.float64)
         return PreparedSeries(
@@ -210,9 +222,7 @@ def prepare_daily_series(
     nonzero_days = int(np.sum(obs > 0.0))
     zero_ratio = float(np.mean(obs == 0.0)) if obs_days > 0 else 1.0
     is_int = zero_ratio >= config.intermittent_zero_ratio
-    flags = (["INSUFFICIENT_HISTORY"] if obs_days < config.min_history_days else []) + (
-        ["INTERMITTENT_DEMAND"] if (is_int and obs_days >= config.min_history_days) else []
-    )
+    flags = _history_flags(obs_days, is_int, config)
     imputed, miss_flags = _impute_missing_days(
         raw, obs, start_date, weekday_buckets, is_int, config
     )

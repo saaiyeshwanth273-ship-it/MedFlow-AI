@@ -151,6 +151,52 @@ def test_per_username_global_failed_login_cap_blocks_distributed_ip_stuffing() -
 
 
 @pytest.mark.unit
+def test_login_lockout_expires_automatically_and_doubles_on_repeat_strike(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both (username, IP) and global username lockouts expire after the lockout window."""
+    clock = [1000.0]
+    monkeypatch.setattr("app.core.rate_limit.time.monotonic", lambda: clock[0])
+
+    limiter = RateLimiter(
+        global_limit_per_min=100,
+        login_max_attempts=2,
+        login_username_max_attempts=4,
+        login_lockout_seconds=60,
+        login_ip_limit_per_min=50,
+    )
+
+    # Strike 1 on (officer_1, 10.0.0.1) locks for 60s
+    for _ in range(2):
+        limiter.check_login_allowed("officer_1", "10.0.0.1")
+        limiter.record_login_failure("officer_1", "10.0.0.1")
+    with pytest.raises(RateLimitError):
+        limiter.check_login_allowed("officer_1", "10.0.0.1")
+
+    # Advance past 60s -> lockout expires cleanly and login is allowed again
+    clock[0] += 61.0
+    limiter.check_login_allowed("officer_1", "10.0.0.1")
+
+    # Strike 2 triggers global cap (4 total failures) AND doubles (username, IP) backoff to 120s
+    for _ in range(2):
+        limiter.record_login_failure("officer_1", "10.0.0.1")
+    with pytest.raises(RateLimitError):
+        limiter.check_login_allowed("officer_1", "10.0.0.1")
+    with pytest.raises(RateLimitError, match="multiple sources"):
+        limiter.check_login_allowed("officer_1", "10.0.0.2")
+
+    # Still locked at +61s on 10.0.0.1 (strike 2 = 120s), while strike 1 global cap (60s) expired
+    clock[0] += 61.0
+    limiter.check_login_allowed("officer_1", "10.0.0.2")
+    with pytest.raises(RateLimitError):
+        limiter.check_login_allowed("officer_1", "10.0.0.1")
+
+    # Advance past 120s -> strike 2 expires too
+    clock[0] += 60.0
+    limiter.check_login_allowed("officer_1", "10.0.0.1")
+
+
+@pytest.mark.unit
 def test_audit_log_append_only_triggers_block_mutation() -> None:
     """SQLite BEFORE UPDATE/DELETE triggers must enforce append-only audit_logs."""
     engine = build_engine("sqlite:///:memory:")

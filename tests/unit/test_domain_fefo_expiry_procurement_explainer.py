@@ -227,28 +227,37 @@ def test_every_redistribution_hard_constraint_enforced() -> None:
         projected_usable_stock_p50=tuple(0.0 for _ in range(60)),
     )
 
-    def _ctx(**overrides: object) -> TransferCheckContext:
-        base: dict[str, object] = {
-            "donor": donor,
-            "receiver": receiver,
-            "medicine": med,
-            "donor_batch": batch,
-            "donor_batch_available_qty": 80,
-            "donor_usable_stock": 80,
-            "donor_safety_stock": 20.0,
-            "donor_remaining_vehicle_capacity": 50,
-            "receiver_existing_batches": [],
-            "receiver_total_storage_used": 20,
-            "receiver_forecast": rec_fc,
-            "receiver_risk": rec_risk,
-            "distance_km": 30.0,
-            "transit_hours": 1.0,
-            "quantity": 25,
-            "as_of_date": AS_OF,
-            "expires_on_date": AS_OF + timedelta(days=2),
-        }
-        base.update(overrides)
-        return TransferCheckContext(**base)  # type: ignore[arg-type]
+    def _ctx(
+        *,
+        receiver_override: FacilityInput = receiver,
+        donor_batch: BatchInput = batch,
+        donor_remaining_vehicle_capacity: int = 50,
+        receiver_total_storage_used: int = 20,
+        receiver_forecast: ForecastResult = rec_fc,
+        distance_km: float = 30.0,
+        transit_hours: float = 1.0,
+        quantity: int = 25,
+        expires_on_date: date = AS_OF + timedelta(days=2),
+    ) -> TransferCheckContext:
+        return TransferCheckContext(
+            donor=donor,
+            receiver=receiver_override,
+            medicine=med,
+            donor_batch=donor_batch,
+            donor_batch_available_qty=80,
+            donor_usable_stock=80,
+            donor_safety_stock=20.0,
+            donor_remaining_vehicle_capacity=donor_remaining_vehicle_capacity,
+            receiver_existing_batches=[],
+            receiver_total_storage_used=receiver_total_storage_used,
+            receiver_forecast=receiver_forecast,
+            receiver_risk=rec_risk,
+            distance_km=distance_km,
+            transit_hours=transit_hours,
+            quantity=quantity,
+            as_of_date=AS_OF,
+            expires_on_date=expires_on_date,
+        )
 
     assert validate_transfer_constraints(_ctx()) == []
     assert "DONOR_BELOW_SAFETY_STOCK" in validate_transfer_constraints(_ctx(quantity=65))
@@ -269,7 +278,9 @@ def test_every_redistribution_hard_constraint_enforced() -> None:
     )
     assert "EXCEEDS_MAX_DISTANCE" in validate_transfer_constraints(_ctx(distance_km=200.0))
     no_cold = FacilityInput(2, "R1", "Receiver", "PHC", 17.45, 78.45, 200, False, 50)
-    assert "COLD_CHAIN_INCOMPATIBLE" in validate_transfer_constraints(_ctx(receiver=no_cold))
+    assert "COLD_CHAIN_INCOMPATIBLE" in validate_transfer_constraints(
+        _ctx(receiver_override=no_cold)
+    )
     assert "PROPOSAL_EXPIRED" in validate_transfer_constraints(
         _ctx(expires_on_date=AS_OF - timedelta(days=1))
     )

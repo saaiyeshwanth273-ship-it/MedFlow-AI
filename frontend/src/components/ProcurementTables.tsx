@@ -85,16 +85,24 @@ export function ProcurementRecommendationsTable(props: RecTableProps) {
           </tr>
         </thead>
         <tbody>
-          {props.recs.map((r) => (
-            <RecommendationRow
-              key={`${r.facility_id}-${r.medicine_id}`}
-              rec={r}
-              canCreate={props.canCreate}
-              busy={props.busy}
-              user={props.user}
-              onDraftOrder={props.onDraftOrder}
-            />
-          ))}
+          {props.recs.length === 0 ? (
+            <tr>
+              <td colSpan={props.canCreate ? 7 : 6}>
+                No external procurement orders needed after redistribution.
+              </td>
+            </tr>
+          ) : (
+            props.recs.map((r) => (
+              <RecommendationRow
+                key={`${r.facility_id}-${r.medicine_id}`}
+                rec={r}
+                canCreate={props.canCreate}
+                busy={props.busy}
+                user={props.user}
+                onDraftOrder={props.onDraftOrder}
+              />
+            ))
+          )}
         </tbody>
       </table>
     </div>

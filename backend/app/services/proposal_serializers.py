@@ -59,6 +59,34 @@ def _fetch_lookup_maps(
     return fac_names, med_map, usernames, batches
 
 
+def _transfer_identity_fields(
+    r: TransferProposal,
+    fac_names: dict[int, str],
+    med_map: dict[int, Medicine],
+    usernames: dict[int, str],
+    batch_codes: dict[int, str],
+) -> dict[str, Any]:
+    med = med_map.get(r.medicine_id)
+    decided_name = usernames.get(r.decided_by_user_id) if r.decided_by_user_id is not None else None
+    return {
+        "id": r.id,
+        "scenario_key": r.scenario_key,
+        "from_facility_id": r.from_facility_id,
+        "from_facility_name": fac_names.get(r.from_facility_id, f"Facility #{r.from_facility_id}"),
+        "to_facility_id": r.to_facility_id,
+        "to_facility_name": fac_names.get(r.to_facility_id, f"Facility #{r.to_facility_id}"),
+        "medicine_id": r.medicine_id,
+        "medicine_name": med.generic_name if med else f"Medicine #{r.medicine_id}",
+        "unit": med.unit if med else "units",
+        "batch_id": r.batch_id,
+        "batch_code": batch_codes.get(r.batch_id, f"Batch #{r.batch_id}"),
+        "requested_by_user_id": r.requested_by_user_id,
+        "requested_by_username": usernames.get(r.requested_by_user_id, "unknown"),
+        "decided_by_user_id": r.decided_by_user_id,
+        "decided_by_username": decided_name,
+    }
+
+
 def _transfer_row_to_schema(
     r: TransferProposal,
     fac_names: dict[int, str],
@@ -66,20 +94,9 @@ def _transfer_row_to_schema(
     usernames: dict[int, str],
     batch_codes: dict[int, str],
 ) -> TransferProposalResponse:
-    med = med_map.get(r.medicine_id)
-    decided_name = usernames.get(r.decided_by_user_id) if r.decided_by_user_id is not None else None
+    base = _transfer_identity_fields(r, fac_names, med_map, usernames, batch_codes)
     return TransferProposalResponse(
-        id=r.id,
-        scenario_key=r.scenario_key,
-        from_facility_id=r.from_facility_id,
-        from_facility_name=fac_names.get(r.from_facility_id, f"Facility #{r.from_facility_id}"),
-        to_facility_id=r.to_facility_id,
-        to_facility_name=fac_names.get(r.to_facility_id, f"Facility #{r.to_facility_id}"),
-        medicine_id=r.medicine_id,
-        medicine_name=med.generic_name if med else f"Medicine #{r.medicine_id}",
-        unit=med.unit if med else "units",
-        batch_id=r.batch_id,
-        batch_code=batch_codes.get(r.batch_id, f"Batch #{r.batch_id}"),
+        **base,
         quantity=r.quantity,
         distance_km=r.distance_km,
         eta_hours=r.eta_hours,
@@ -93,10 +110,6 @@ def _transfer_row_to_schema(
         status=r.status,
         proposal_source=r.proposal_source,
         expires_on_date=r.expires_on_date,
-        requested_by_user_id=r.requested_by_user_id,
-        requested_by_username=usernames.get(r.requested_by_user_id, "unknown"),
-        decided_by_user_id=r.decided_by_user_id,
-        decided_by_username=decided_name,
         decision_note=r.decision_note,
         version=r.version,
         created_at_utc=r.created_at_utc,

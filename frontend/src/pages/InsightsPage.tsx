@@ -15,6 +15,9 @@ export default function InsightsPage() {
   const [items, setItems] = useState<InsightItem[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = `${riskFilter}|${page}`;
+  const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     let active = true;
@@ -30,14 +33,18 @@ export default function InsightsPage() {
         setItems(res.items);
         setTotal(res.total);
         setError(null);
+        setLoadedKey(requestKey);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof ApiError ? err.message : "Failed to load insights.");
+        if (active) {
+          setError(err instanceof ApiError ? err.message : "Failed to load insights.");
+          setLoadedKey(requestKey);
+        }
       });
     return () => {
       active = false;
     };
-  }, [riskFilter, page]);
+  }, [riskFilter, page, requestKey]);
 
   return (
     <section>
@@ -48,6 +55,7 @@ export default function InsightsPage() {
       </p>
 
       {error && <StatusBanner kind="error" message={error} />}
+      {loading && !error && <StatusBanner kind="info" message="Loading decision insights..." />}
 
       <div className="card filter-bar">
         <div className="field-group">
@@ -72,18 +80,24 @@ export default function InsightsPage() {
         </div>
       </div>
 
-      {items.map((ins) => (
-        <article className="card" key={`${ins.facility_id}-${ins.medicine_id}`}>
-          <div className="action-row">
-            <RiskBadge level={ins.risk_level} />
-            <h2>
-              {ins.medicine_name} — {ins.facility_name}
-            </h2>
-            <span className="kpi-detail">Priority score: {ins.priority_score.toFixed(1)}</span>
-          </div>
-          <EvidencePanel evidence={ins.evidence} />
-        </article>
-      ))}
+      {!loading && !error && items.length === 0 ? (
+        <div className="card">
+          <p>No decision insights match the selected risk tier.</p>
+        </div>
+      ) : (
+        items.map((ins) => (
+          <article className="card" key={`${ins.facility_id}-${ins.medicine_id}`}>
+            <div className="action-row">
+              <RiskBadge level={ins.risk_level} />
+              <h2>
+                {ins.medicine_name} — {ins.facility_name}
+              </h2>
+              <span className="kpi-detail">Priority score: {ins.priority_score.toFixed(1)}</span>
+            </div>
+            <EvidencePanel evidence={ins.evidence} />
+          </article>
+        ))
+      )}
 
       <Pagination page={page} pageSize={10} total={total} onPageChange={setPage} />
     </section>

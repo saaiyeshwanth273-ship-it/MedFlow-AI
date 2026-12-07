@@ -40,17 +40,20 @@ MedFlow AI operates **exclusively on synthetic, facility-level aggregate medicin
 
 ## 4. Security Verification Results
 
-- **Static Analysis (Python)**: `bandit -r backend/app -ll` -> **0 issues** (`0` `#nosec` suppressions).
+- **Static Analysis (Python)**: `bandit -r backend/app -ll` -> **0 issues** across `8,505` LOC (`0` `#nosec` suppressions).
 - **Python Dependencies**: `pip-audit -r backend/requirements.txt` -> **No known vulnerabilities found**.
 - **Frontend Dependencies**: `npm audit --audit-level=moderate` -> **0 vulnerabilities**.
-- **Frontend Security Lint**: `eslint src` enforces zero `dangerouslySetInnerHTML` and zero inline `style={...}` props across `frontend/src/`.
+- **Frontend Security Lint & Session Recovery**: `eslint src` enforces zero `dangerouslySetInnerHTML` and zero inline `style={...}` props across `frontend/src/`; `api/client.ts` + `AuthContext.tsx` redirect to `/login` on `401` with an announced generic message (no raw backend text), and `ErrorBoundary.tsx` suppresses stack traces from UI fallbacks (`robustness.test.tsx`).
 - **Secret, Privacy & Hygiene Scanner**: `scripts/secret_scan.py --check-artefacts` (run automatically during `tasks.py package` on the extracted `git archive`) scans for credential patterns, local filesystem paths, forbidden build/DB/coverage/Vite/Playwright artefacts, `.git/config` and `git log` author metadata, and an optional local uncommitted privacy denylist -> **0 findings**.
 
 ---
 
-## 5. Honest Limitations & Production Deployment Notes
+## 5. Honest Limitations, Lockout Trade-Offs & Production Deployment Notes
 
-1. **Single-process in-memory rate limiter & cache**: `RateLimiter` and `AnalyticsCache` live in process memory. Multi-worker production deployments must replace them with a shared store (e.g., Redis) and configure trusted reverse-proxy `X-Forwarded-For` handling explicitly (currently `request.client.host` is trusted directly to avoid client-spoofed `X-Forwarded-For` bypass).
-2. **SQLite concurrency ceiling**: SQLite WAL mode with `BEGIN IMMEDIATE` serializes write transactions cleanly for a regional single-node deployment; high-concurrency multi-region deployments should migrate to PostgreSQL with row-level `SELECT ... FOR UPDATE`.
-3. **Local HTTP development cookie mode**: `COOKIE_SECURE=false` is permitted only when `APP_ENV=development` for `http://127.0.0.1:8000` local testing. In `APP_ENV=production`, `Secure=true` cookies and HTTPS termination are mandatory, and startup fails fast if `JWT_SECRET_KEY` is weak or matches the `.env.example` placeholder.
-4. **No external IdP / MFA / KMS**: Local Argon2id credentials and HS256 symmetric signing keys are used to satisfy the offline zero-external-API constraint; real healthcare deployments should integrate enterprise SSO/MFA and KMS-backed asymmetric key rotation.
+1. **Per-username global lockout trade-off (targeted lockout DoS)**: Alongside the composite `(username, IP)` lockout (`5` failures, default `login_lockout_seconds = 300 s`) and per-IP login velocity cap (`20` attempts/min), MedFlow AI enforces a global per-username failed-login cap (`15` failures across any source IPs). An attacker who knows a valid username can intentionally send `15` bad passwords from rotating IPs to trigger a temporary account lockout (a targeted denial-of-service trade-off chosen to stop distributed credential stuffing in an offline deployment without external bot/CAPTCHA infrastructure).
+   - **Lockout duration & automatic recovery**: Each strike locks for `300 s` (`5` minutes) initially, doubling on consecutive strikes (`300 s`, `600 s`, `1200 s`, `2400 s`) up to a hard ceiling of `_MAX_LOCKOUT_SECONDS = 3600 s` (`1` hour), and **expires automatically** without administrator intervention (`test_login_lockout_expires_automatically_and_doubles_on_repeat_strike`). A successful authentication immediately resets both trackers.
+   - **Layered mitigation**: Single-IP brute force hits the `(username, IP)` limit (`5` failures) and per-IP velocity limit (`20/min`) before affecting other IPs or hitting the `15`-attempt global cap; production internet-facing deployments should add edge bot/WAF throttling or passkey/MFA authentication.
+2. **Single-process in-memory rate limiter & cache**: `RateLimiter` and `AnalyticsCache` live in process memory. Multi-worker production deployments must replace them with a shared store (e.g., Redis) and configure trusted reverse-proxy `X-Forwarded-For` handling explicitly (currently `request.client.host` is trusted directly to avoid client-spoofed `X-Forwarded-For` bypass).
+3. **SQLite concurrency ceiling**: SQLite WAL mode with `BEGIN IMMEDIATE` serializes write transactions cleanly for a regional single-node deployment; high-concurrency multi-region deployments should migrate to PostgreSQL with row-level `SELECT ... FOR UPDATE`.
+4. **Local HTTP development cookie mode**: `COOKIE_SECURE=false` is permitted only when `APP_ENV=development` for `http://127.0.0.1:8000` local testing. In `APP_ENV=production`, `Secure=true` cookies and HTTPS termination are mandatory, and startup fails fast if `JWT_SECRET_KEY` is weak or matches the `.env.example` placeholder.
+5. **No external IdP / MFA / KMS**: Local Argon2id credentials and HS256 symmetric signing keys are used to satisfy the offline zero-external-API constraint; real healthcare deployments should integrate enterprise SSO/MFA and KMS-backed asymmetric key rotation.

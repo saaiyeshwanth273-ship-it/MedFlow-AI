@@ -67,6 +67,18 @@ export const VIEWER_ME: AuthMeResponse = {
   demo_as_of_date: "2026-06-30",
 };
 
+export const MANAGER_ME: AuthMeResponse = {
+  user: {
+    id: 4,
+    username: "manager_a",
+    role: "facility_manager",
+    facility_id: 1,
+    csrf_token: "csrf-manager-token",
+  },
+  as_of_date: "2026-06-30",
+  demo_as_of_date: "2026-06-30",
+};
+
 export const SAMPLE_FACILITIES: FacilityItem[] = [
   {
     id: 1,

@@ -1,12 +1,15 @@
 # Top-level dev, testing, type-checking, and security dependencies (verified via `pip index versions`).
+# Includes runtime requirements so `pip install -r backend/requirements-dev.txt` works standalone.
 # Compile universal Python 3.11+ transitive lockfile via:
-#   uv pip compile --universal --python-version 3.11 backend/requirements-dev.in -c backend/requirements.txt -o backend/requirements-dev.txt
+#   uv pip compile --universal --python-version 3.11 backend/requirements-dev.in -o backend/requirements-dev.txt
+-r requirements.in
 uv==0.13.13
 ruff==0.17.6
 mypy==2.4.1
 pytest==9.2.0
 pytest-cov==7.1.0
-hypothesis==6.170.29
+# Pin pure-Python py3-none-any Hypothesis release (6.170+ ships an unsigned _native .pyd on 3.11/3.12 blocked by Windows Application Control).
+hypothesis==6.155.7
 httpx==0.29.0
 bandit==1.9.4
 pip-audit==2.10.1

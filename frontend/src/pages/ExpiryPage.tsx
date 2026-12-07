@@ -19,6 +19,9 @@ export default function ExpiryPage() {
   const [actionFilter, setActionFilter] = useState("");
   const [onlyAtRisk, setOnlyAtRisk] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = `${facilityFilter}|${actionFilter}|${onlyAtRisk}|${page}`;
+  const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     api
@@ -43,14 +46,18 @@ export default function ExpiryPage() {
         setItems(res.items);
         setTotal(res.total);
         setError(null);
+        setLoadedKey(requestKey);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof ApiError ? err.message : "Failed to load expiry data.");
+        if (active) {
+          setError(err instanceof ApiError ? err.message : "Failed to load expiry data.");
+          setLoadedKey(requestKey);
+        }
       });
     return () => {
       active = false;
     };
-  }, [facilityFilter, actionFilter, onlyAtRisk, page]);
+  }, [facilityFilter, actionFilter, onlyAtRisk, page, requestKey]);
 
   return (
     <section>
@@ -60,6 +67,7 @@ export default function ExpiryPage() {
       </p>
 
       {error && <StatusBanner kind="error" message={error} />}
+      {loading && !error && <StatusBanner kind="info" message="Loading expiry risk projections..." />}
 
       <div className="card filter-bar">
         <div className="field-group">
@@ -140,7 +148,12 @@ export default function ExpiryPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => (
+              {!loading && items.length === 0 ? (
+                <tr>
+                  <td colSpan={9}>No expiry batches match the current filters.</td>
+                </tr>
+              ) : (
+                items.map((row) => (
                 <tr key={row.batch_id}>
                   <td className="mono-text nowrap">{row.batch_code}</td>
                   <td>{row.facility_name}</td>
@@ -166,7 +179,8 @@ export default function ExpiryPage() {
                     <span className="tag-chip nowrap">{row.recommended_action}</span>
                   </td>
                 </tr>
-              ))}
+                ))
+              )}
             </tbody>
           </table>
         </div>

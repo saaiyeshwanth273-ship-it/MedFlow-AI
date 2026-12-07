@@ -76,17 +76,9 @@ def _apply_completion_mutations(
     return serialize_transfer_proposals(db, [proposal])[0]
 
 
-def complete_transfer_proposal(
-    db: Session,
-    *,
-    proposal_id: int,
-    decision_note: str,
-    actor: User,
-    analytics: AnalyticsService,
-) -> TransferProposalResponse:
-    """Simulate transfer execution after live re-validation of all 7 hard constraints."""
-    begin_immediate_write(db)
-    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
+def _load_approved_transfer_and_batch(
+    db: Session, prop_repo: ProposalRepository, inv_repo: InventoryRepository, proposal_id: int
+) -> tuple[TransferProposal, StockBatch]:
     proposal = prop_repo.get_transfer(proposal_id)
     if proposal is None:
         db.rollback()
@@ -101,6 +93,21 @@ def complete_transfer_proposal(
     if batch_orm is None:
         db.rollback()
         raise ConflictError("Donor batch no longer exists.", code="BATCH_MISSING")
+    return proposal, batch_orm
+
+
+def complete_transfer_proposal(
+    db: Session,
+    *,
+    proposal_id: int,
+    decision_note: str,
+    actor: User,
+    analytics: AnalyticsService,
+) -> TransferProposalResponse:
+    """Simulate transfer execution after live re-validation of all 7 hard constraints."""
+    begin_immediate_write(db)
+    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
+    proposal, batch_orm = _load_approved_transfer_and_batch(db, prop_repo, inv_repo, proposal_id)
     analysis = enforce_proposal_live_constraints(
         db,
         proposal=proposal,

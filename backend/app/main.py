@@ -70,6 +70,25 @@ def _register_exception_handlers(app: FastAPI, logger: logging.Logger) -> None:
         return build_error_response(500, "INTERNAL_ERROR", "An unexpected error occurred.")
 
 
+def _attach_middlewares(
+    app: FastAPI, cfg: Settings, container: AppContainer, logger: logging.Logger
+) -> None:
+    if cfg.cors_origin_list:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origin_list,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Content-Type", cfg.csrf_header_name, "X-Correlation-ID"],
+        )
+    app.add_middleware(
+        SecurityAndLimitsMiddleware,
+        settings=cfg,
+        rate_limiter=container.rate_limiter,
+        logger=logger,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -94,20 +113,7 @@ def create_app(
         lifespan=_lifespan,
     )
     app.state.container = container
-    if cfg.cors_origin_list:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=cfg.cors_origin_list,
-            allow_credentials=True,
-            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Content-Type", cfg.csrf_header_name, "X-Correlation-ID"],
-        )
-    app.add_middleware(
-        SecurityAndLimitsMiddleware,
-        settings=cfg,
-        rate_limiter=container.rate_limiter,
-        logger=logger,
-    )
+    _attach_middlewares(app, cfg, container, logger)
     _register_exception_handlers(app, logger)
     app.include_router(api_router)
     _mount_spa(app, spa_dist_dir or _DEFAULT_SPA_DIST)

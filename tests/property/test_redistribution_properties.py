@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 import numpy as np
@@ -29,8 +30,18 @@ from app.domain.types import (
 AS_OF = date(2026, 6, 30)
 
 
+@dataclass(frozen=True)
+class _GeneratedNetwork:
+    facilities: dict[int, FacilityInput]
+    medicines: dict[int, MedicineInput]
+    batches_by_pair: dict[tuple[int, int], list[BatchInput]]
+    forecasts: dict[tuple[int, int], ForecastResult]
+    lead_times: dict[tuple[int, int], LeadTimeInput]
+    distances: dict[tuple[int, int], tuple[float, float]]
+
+
 @st.composite
-def _network_strategy(draw: st.DrawFn) -> dict[str, object]:
+def _network_strategy(draw: st.DrawFn) -> _GeneratedNetwork:
     n_fac = draw(st.integers(min_value=2, max_value=4))
     n_med = draw(st.integers(min_value=1, max_value=2))
 
@@ -119,27 +130,27 @@ def _network_strategy(draw: st.DrawFn) -> dict[str, object]:
                 bid += 1
             batches_by_pair[(fid, mid)] = blist
 
-    return {
-        "facilities": facilities,
-        "medicines": medicines,
-        "batches_by_pair": batches_by_pair,
-        "forecasts": forecasts,
-        "lead_times": lead_times,
-        "distances": build_distance_matrix(list(facilities.values())),
-    }
+    return _GeneratedNetwork(
+        facilities=facilities,
+        medicines=medicines,
+        batches_by_pair=batches_by_pair,
+        forecasts=forecasts,
+        lead_times=lead_times,
+        distances=build_distance_matrix(list(facilities.values())),
+    )
 
 
 @pytest.mark.property
 @settings(max_examples=35, deadline=None)
 @given(net=_network_strategy())
-def test_redistribution_invariants_hold_for_arbitrary_networks(net: dict[str, object]) -> None:
+def test_redistribution_invariants_hold_for_arbitrary_networks(net: _GeneratedNetwork) -> None:
     """Property test: optimizer never violates any of the 7 hard constraints or double-allocates."""
-    facilities: dict[int, FacilityInput] = net["facilities"]  # type: ignore[assignment]
-    medicines: dict[int, MedicineInput] = net["medicines"]  # type: ignore[assignment]
-    batches_by_pair: dict[tuple[int, int], list[BatchInput]] = net["batches_by_pair"]  # type: ignore[assignment]
-    forecasts: dict[tuple[int, int], ForecastResult] = net["forecasts"]  # type: ignore[assignment]
-    lead_times: dict[tuple[int, int], LeadTimeInput] = net["lead_times"]  # type: ignore[assignment]
-    distances: dict[tuple[int, int], tuple[float, float]] = net["distances"]  # type: ignore[assignment]
+    facilities = net.facilities
+    medicines = net.medicines
+    batches_by_pair = net.batches_by_pair
+    forecasts = net.forecasts
+    lead_times = net.lead_times
+    distances = net.distances
 
     cfg = DEFAULT_DOMAIN_CONFIG
     risks = {}

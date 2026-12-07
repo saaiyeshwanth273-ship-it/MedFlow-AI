@@ -6,7 +6,7 @@ Automated accessibility tools detect only a subset of WCAG 2.2 AA defects (commo
 
 ### Automated & Agent-Driven Verification Layers (Executed)
 1. **Static Design-Token Contrast Audit (`scripts/check_contrast.py`)**: Parses `frontend/src/styles/tokens.css` and computes WCAG 2.2 relative luminance ratios across **24** foreground/background and non-text UI pairs, including focus-ring contrast on every light and dark surface where focus appears.
-2. **Component & View DOM Semantics Audit (`vitest` + `axe-core` in `frontend/src/test/views.a11y.test.tsx`)**: Runs `axe-core` across all 9 views (Login, Dashboard, Stockout Risk, Expiry, Redistribution, Procurement, AI Decision Intelligence, Demo Scenario, Audit Log) and interactive states (`0` violations).
+2. **Component & View DOM Semantics Audit (`vitest` + `axe-core` in `frontend/src/test/views.a11y.test.tsx`, `robustness.test.tsx`, `pages.coverage.test.tsx`, `components.test.tsx`)**: Runs `axe-core` across all 9 views (Login, Dashboard, Stockout Risk, Expiry, Redistribution, Procurement, AI Decision Intelligence, Demo Scenario, Audit Log), `ErrorBoundary`, 401 session-expired login notice, UI RBAC views, and empty/error states (`26/26` tests passed, `0` violations).
 3. **Real Chromium Rendered Audit (`@axe-core/playwright` via `scripts/tasks.py e2e` / `frontend/src/test/e2e/a11y.spec.ts`)**: Drives real headless Chromium against the live single-origin FastAPI server serving the production `frontend/dist` bundle, verifying:
    - `axe-core` WCAG 2.0/2.1/2.2 A & AA rules (including rendered `color-contrast`) across Login, all 8 authenticated routes, the SVG forecast chart + data table, and the decision modal (`0` violations).
    - First-Tab skip link activation and computed focus-ring visibility & contrast (`>= 3.0:1`) on dark header/navigation links.
@@ -73,8 +73,8 @@ During hardening, auditing focus-ring contrast across dark surfaces uncovered a 
 | Check | Verification Type | Tool / Test | Observed Result |
 | --- | --- | --- | --- |
 | Static WCAG 2.2 AA contrast (text, UI & all 6 focus-ring surfaces) | Automated | `scripts/check_contrast.py` | **PASS** — 24/24 pairs (`4.76:1` to `17.74:1`) |
-| All 9 views DOM semantics (`axe-core` jsdom) | Automated | `npm run test:coverage` (`views.a11y.test.tsx`) | **PASS** — 9/9 views, 0 violations |
-| Real Chromium rendered `axe-core` (Login + 8 views + chart + table + modal) | Automated (real browser) | `scripts/tasks.py e2e` (`a11y.spec.ts`) | **PASS** — 0 violations (including `color-contrast`), 0 CSP/console errors |
+| All 9 views + ErrorBoundary + 401 + RBAC + empty/error states (`axe-core` jsdom) | Automated | `npm run test:coverage` (`26` Vitest tests) | **PASS** — `26/26` tests, 0 axe violations |
+| Real Chromium rendered `axe-core` (Login + 8 views + chart + table + modal) | Automated (real browser) | `scripts/tasks.py e2e` (`a11y.spec.ts`) | **PASS** — `1/1` (`25.0 s`), 0 violations (including `color-contrast`), 0 CSP/console errors |
 | Skip link first Tab stop & dark header focus-ring computed contrast | Automated (real browser) | `scripts/tasks.py e2e` (`a11y.spec.ts`) | **PASS** — Skip link focused on Tab; header link ring contrast `>= 3.0:1` |
 | `prefers-reduced-motion: reduce` media emulation | Automated (real browser) | `scripts/tasks.py e2e` (`a11y.spec.ts`) | **PASS** — Transition/animation durations `<= 0.01 ms` |
 | `forced-colors: active` media emulation | Automated (real browser) | `scripts/tasks.py e2e` (`a11y.spec.ts`) | **PASS** — Visible borders & focus outlines preserved |

@@ -306,7 +306,7 @@ def test_concurrent_double_approval_race_allows_only_one(seeded_env: tuple[Setti
                     json={"decision_note": f"Race by {username}"},
                     headers=w_csrf,
                 )
-                return resp.status_code
+                return int(resp.status_code)
         finally:
             worker_app.state.container.engine.dispose()
 

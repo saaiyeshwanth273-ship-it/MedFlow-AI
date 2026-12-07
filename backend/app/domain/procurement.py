@@ -9,6 +9,7 @@ from app.domain.config import DEFAULT_DOMAIN_CONFIG, DomainConfig
 from app.domain.depletion import compute_safety_stock
 from app.domain.explainer import build_procurement_evidence
 from app.domain.types import (
+    EvidenceBundle,
     FacilityInput,
     ForecastMethod,
     ForecastResult,
@@ -55,7 +56,7 @@ def _assemble_recommendation(
     config: DomainConfig,
 ) -> ProcurementRecommendation:
     final_qty, cap_shelf, cap_store = qty_info
-    rop, target, net_pos, approved_in = levels
+    rop, _target, net_pos, approved_in = levels
     days_wait = (
         max(0, int(math.floor(risk.days_to_stockout_p50 - lt.mean_lead_time_days)))
         if risk.days_to_stockout_p50 is not None
@@ -77,6 +78,23 @@ def _assemble_recommendation(
         estimated_cost=est_cost,
         config=config,
     )
+    reason = _build_reason(net_pos, rop, approved_in, cap_shelf, cap_store)
+    return _make_recommendation(
+        fac, med, qty_info, levels, lt, (order_by, risk, est_cost, reason, evidence)
+    )
+
+
+def _make_recommendation(
+    fac: FacilityInput,
+    med: MedicineInput,
+    qty_info: tuple[int, bool, bool],
+    levels: tuple[float, float, int, int],
+    lt: LeadTimeInput,
+    meta: tuple[date, StockoutRiskResult, float, str, EvidenceBundle],
+) -> ProcurementRecommendation:
+    final_qty, cap_shelf, cap_store = qty_info
+    rop, target, net_pos, approved_in = levels
+    order_by, risk, est_cost, reason, evidence = meta
     return ProcurementRecommendation(
         fac.id,
         med.id,
@@ -91,7 +109,7 @@ def _assemble_recommendation(
         est_cost,
         cap_shelf,
         cap_store,
-        _build_reason(net_pos, rop, approved_in, cap_shelf, cap_store),
+        reason,
         evidence,
     )
 

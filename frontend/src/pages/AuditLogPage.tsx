@@ -18,6 +18,9 @@ export default function AuditLogPage() {
   const [items, setItems] = useState<AuditLogItem[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = `${actionFilter}|${outcomeFilter}|${page}`;
+  const loading = user?.role === "supply_officer" && loadedKey !== requestKey;
 
   useEffect(() => {
     if (user?.role !== "supply_officer") return;
@@ -34,14 +37,18 @@ export default function AuditLogPage() {
         setItems(res.items);
         setTotal(res.total);
         setError(null);
+        setLoadedKey(requestKey);
       })
       .catch((err: unknown) => {
-        if (active) setError(err instanceof ApiError ? err.message : "Failed to load audit log.");
+        if (active) {
+          setError(err instanceof ApiError ? err.message : "Failed to load audit log.");
+          setLoadedKey(requestKey);
+        }
       });
     return () => {
       active = false;
     };
-  }, [user?.role, actionFilter, outcomeFilter, page]);
+  }, [user?.role, actionFilter, outcomeFilter, page, requestKey]);
 
   if (user?.role !== "supply_officer") {
     return (
@@ -64,6 +71,7 @@ export default function AuditLogPage() {
       </p>
 
       {error && <StatusBanner kind="error" message={error} />}
+      {loading && !error && <StatusBanner kind="info" message="Loading audit log entries..." />}
 
       <div className="card filter-bar">
         <div className="field-group">
@@ -129,20 +137,26 @@ export default function AuditLogPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="mono-text">{entry.timestamp_utc}</td>
-                  <td>
-                    {entry.actor_username} ({entry.actor_role})
-                  </td>
-                  <td className="mono-text">{entry.action}</td>
-                  <td className="mono-text">
-                    {entry.resource_type}:{entry.resource_id}
-                  </td>
-                  <td className="mono-text">{entry.outcome}</td>
-                  <td className="mono-text">{entry.correlation_id}</td>
+              {!loading && items.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>No audit log entries match the current filters.</td>
                 </tr>
-              ))}
+              ) : (
+                items.map((entry) => (
+                  <tr key={entry.id}>
+                    <td className="mono-text">{entry.timestamp_utc}</td>
+                    <td>
+                      {entry.actor_username} ({entry.actor_role})
+                    </td>
+                    <td className="mono-text">{entry.action}</td>
+                    <td className="mono-text">
+                      {entry.resource_type}:{entry.resource_id}
+                    </td>
+                    <td className="mono-text">{entry.outcome}</td>
+                    <td className="mono-text">{entry.correlation_id}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

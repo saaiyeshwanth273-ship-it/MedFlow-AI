@@ -91,6 +91,38 @@ def _persist_new_candidates(
     return created_rows, skipped
 
 
+def _finalize_generated_proposals(
+    db: Session,
+    inv_repo: InventoryRepository,
+    analytics: AnalyticsService,
+    scenario_key: str,
+    actor: User,
+    created_rows: list[TransferProposal],
+    skipped: int,
+    expired_swept: int,
+) -> GenerateProposalsResponse:
+    db.flush()
+    if created_rows or expired_swept:
+        inv_repo.bump_data_version(scenario_key)
+        analytics.invalidate(scenario_key)
+    record_audit_event(
+        db,
+        actor=actor,
+        action="TRANSFER_GENERATE",
+        resource_type="transfer_proposal",
+        resource_id=scenario_key,
+        outcome="SUCCESS",
+        detail={"created": len(created_rows), "skipped": skipped, "expired": expired_swept},
+    )
+    db.commit()
+    return GenerateProposalsResponse(
+        created_count=len(created_rows),
+        skipped_duplicates=skipped,
+        expired_swept=expired_swept,
+        proposals=serialize_transfer_proposals(db, created_rows),
+    )
+
+
 def generate_optimizer_proposals(
     db: Session,
     *,
@@ -117,25 +149,8 @@ def generate_optimizer_proposals(
         system_actor.id,
         prop_repo.active_transfer_keys(scenario_key),
     )
-    db.flush()
-    if created_rows or expired_swept:
-        inv_repo.bump_data_version(scenario_key)
-        analytics.invalidate(scenario_key)
-    record_audit_event(
-        db,
-        actor=actor,
-        action="TRANSFER_GENERATE",
-        resource_type="transfer_proposal",
-        resource_id=scenario_key,
-        outcome="SUCCESS",
-        detail={"created": len(created_rows), "skipped": skipped, "expired": expired_swept},
-    )
-    db.commit()
-    return GenerateProposalsResponse(
-        created_count=len(created_rows),
-        skipped_duplicates=skipped,
-        expired_swept=expired_swept,
-        proposals=serialize_transfer_proposals(db, created_rows),
+    return _finalize_generated_proposals(
+        db, inv_repo, analytics, scenario_key, actor, created_rows, skipped, expired_swept
     )
 
 
@@ -173,6 +188,31 @@ def _fetch_verified_donor_batch(
     return batch_orm
 
 
+def _persist_and_audit_human_proposal(
+    db: Session,
+    inv_repo: InventoryRepository,
+    analytics: AnalyticsService,
+    scenario: str,
+    actor: User,
+    row: TransferProposal,
+) -> TransferProposalResponse:
+    db.add(row)
+    db.flush()
+    inv_repo.bump_data_version(scenario)
+    analytics.invalidate(scenario)
+    record_audit_event(
+        db,
+        actor=actor,
+        action="TRANSFER_PROPOSED_HUMAN",
+        resource_type="transfer_proposal",
+        resource_id=row.id,
+        outcome="SUCCESS",
+        detail={"quantity": row.quantity, "batch_id": row.batch_id},
+    )
+    db.commit()
+    return serialize_transfer_proposals(db, [row])[0]
+
+
 def create_human_transfer_proposal(
     db: Session,
     *,
@@ -202,18 +242,4 @@ def create_human_transfer_proposal(
             code="CONSTRAINT_VIOLATION",
         )
     row = build_human_proposal_row(req, actor, analysis, batch_orm, ctx)
-    db.add(row)
-    db.flush()
-    inv_repo.bump_data_version(req.scenario)
-    analytics.invalidate(req.scenario)
-    record_audit_event(
-        db,
-        actor=actor,
-        action="TRANSFER_PROPOSED_HUMAN",
-        resource_type="transfer_proposal",
-        resource_id=row.id,
-        outcome="SUCCESS",
-        detail={"quantity": row.quantity, "batch_id": row.batch_id},
-    )
-    db.commit()
-    return serialize_transfer_proposals(db, [row])[0]
+    return _persist_and_audit_human_proposal(db, inv_repo, analytics, req.scenario, actor, row)

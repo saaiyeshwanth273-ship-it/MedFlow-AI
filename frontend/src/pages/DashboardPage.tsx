@@ -7,6 +7,7 @@ import { KpiCard } from "../components/KpiCard";
 import { RiskBadge } from "../components/RiskBadge";
 import { StatusBanner } from "../components/StatusBanner";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { formatProbPct } from "../utils/format";
 
 export default function DashboardPage() {
   useDocumentTitle("Dashboard");
@@ -96,24 +97,26 @@ export default function DashboardPage() {
               </tr>
             </thead>
             <tbody>
-              {data.top_risks.map((row) => (
-                <tr key={`${row.facility_id}-${row.medicine_id}`}>
-                  <td>{row.facility_name}</td>
-                  <td>{row.medicine_name}</td>
-                  <td>
-                    {row.usable_stock} {row.unit}
-                  </td>
-                  <td>{row.days_to_stockout_label}</td>
-                  <td>
-                    {row.stockout_probability !== null
-                      ? `${(row.stockout_probability * 100).toFixed(1)}%`
-                      : "Unknown"}
-                  </td>
-                  <td>
-                    <RiskBadge level={row.risk_level} />
-                  </td>
+              {data.top_risks.length === 0 ? (
+                <tr>
+                  <td colSpan={6}>No urgent stockout risks identified at this simulation date.</td>
                 </tr>
-              ))}
+              ) : (
+                data.top_risks.map((row) => (
+                  <tr key={`${row.facility_id}-${row.medicine_id}`}>
+                    <td>{row.facility_name}</td>
+                    <td>{row.medicine_name}</td>
+                    <td>
+                      {row.usable_stock} {row.unit}
+                    </td>
+                    <td>{row.days_to_stockout_label}</td>
+                    <td>{formatProbPct(row.stockout_probability)}</td>
+                    <td>
+                      <RiskBadge level={row.risk_level} />
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -132,9 +135,13 @@ export default function DashboardPage() {
 
       <div className="card">
         <h2>Top Explainable Decision Insights</h2>
-        {data.top_insights.map((ins) => (
-          <EvidencePanel key={`${ins.facility_id}-${ins.medicine_id}`} evidence={ins.evidence} />
-        ))}
+        {data.top_insights.length === 0 ? (
+          <p className="kpi-detail">No priority decision insights generated for this snapshot.</p>
+        ) : (
+          data.top_insights.map((ins) => (
+            <EvidencePanel key={`${ins.facility_id}-${ins.medicine_id}`} evidence={ins.evidence} />
+          ))
+        )}
       </div>
     </section>
   );

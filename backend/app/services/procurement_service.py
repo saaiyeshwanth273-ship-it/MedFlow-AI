@@ -186,6 +186,19 @@ def _expire_procurement_if_past_due(
         raise ConflictError("Procurement proposal has expired.", code="PROPOSAL_EXPIRED")
 
 
+def _apply_approved_on_order(
+    inv_repo: InventoryRepository, proposal: ProcurementProposal, as_of_date: date
+) -> None:
+    lt_row = inv_repo.get_lead_time_row(
+        proposal.scenario_key, proposal.facility_id, proposal.medicine_id
+    )
+    if lt_row is not None:
+        lt_row.on_order_quantity += proposal.recommended_quantity
+        lt_row.expected_delivery_date = as_of_date + timedelta(
+            days=max(1, int(round(lt_row.mean_lead_time_days)))
+        )
+
+
 def approve_procurement_proposal(
     db: Session,
     *,
@@ -216,14 +229,7 @@ def approve_procurement_proposal(
         decided_by_user_id=actor.id,
         decision_note=decision_note or "Approved by supply officer.",
     )
-    lt_row = inv_repo.get_lead_time_row(
-        proposal.scenario_key, proposal.facility_id, proposal.medicine_id
-    )
-    if lt_row is not None:
-        lt_row.on_order_quantity += proposal.recommended_quantity
-        lt_row.expected_delivery_date = meta.as_of_date + timedelta(
-            days=max(1, int(round(lt_row.mean_lead_time_days)))
-        )
+    _apply_approved_on_order(inv_repo, proposal, meta.as_of_date)
     return _commit_procurement_decision(
         db,
         proposal,

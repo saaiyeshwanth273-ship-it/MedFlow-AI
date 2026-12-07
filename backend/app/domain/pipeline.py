@@ -18,6 +18,7 @@ from app.domain.insights_kpi import (
     PersistedTransferSummary,
     aggregate_kpis,
     build_ranked_insights,
+    compute_approved_inbound_and_storage,
 )
 from app.domain.procurement import plan_procurement
 from app.domain.redistribution import compute_donor_surplus, optimize_redistribution
@@ -125,115 +126,139 @@ def _evaluate_expiry_stage(
     return expiry_results, expiry_by_batch, expiry_units_by_pair
 
 
-def _approved_inbound_and_storage(
-    transfers: list[PersistedTransferSummary],
-    stockout_risks: dict[tuple[int, int], StockoutRiskResult],
-) -> tuple[dict[tuple[int, int], int], dict[int, int]]:
-    approved_inbound: dict[tuple[int, int], int] = defaultdict(int)
-    for tr in transfers:
-        if tr.status == "APPROVED":
-            approved_inbound[(tr.to_facility_id, tr.medicine_id)] += tr.quantity
-    storage_used: dict[int, int] = defaultdict(int)
-    for (fid, _mid), risk in stockout_risks.items():
-        storage_used[fid] += risk.usable_stock
-    return approved_inbound, storage_used
+@dataclass(frozen=True)
+class _PipelineInputs:
+    facilities: list[FacilityInput]
+    medicines: list[MedicineInput]
+    batches: list[BatchInput]
+    consumption_by_pair: dict[tuple[int, int], list[ConsumptionPoint]]
+    lead_times: dict[tuple[int, int], LeadTimeInput]
+    distances: dict[tuple[int, int], tuple[float, float]]
+    as_of_date: date
+    seed: int
+    transfers: list[PersistedTransferSummary]
+    config: DomainConfig
 
 
-def _run_procurement_and_kpis(
-    pairs: list[tuple[int, int]],
-    fac_map: dict[int, FacilityInput],
-    med_map: dict[int, MedicineInput],
-    forecasts: dict[tuple[int, int], ForecastResult],
-    risks: dict[tuple[int, int], StockoutRiskResult],
+@dataclass(frozen=True)
+class _PipelineState:
+    inp: _PipelineInputs
+    pairs: list[tuple[int, int]]
+    fac_map: dict[int, FacilityInput]
+    med_map: dict[int, MedicineInput]
+    batches_by_pair: dict[tuple[int, int], list[BatchInput]]
+    forecasts: dict[tuple[int, int], ForecastResult]
+    risks: dict[tuple[int, int], StockoutRiskResult]
+
+
+def _run_insights_and_kpis(
+    st: _PipelineState,
     expiry_res: list[BatchExpiryResult],
     expiry_by_pair: dict[tuple[int, int], int],
-    lead_times: dict[tuple[int, int], LeadTimeInput],
     candidates: list[TransferCandidate],
-    transfers: list[PersistedTransferSummary],
-    as_of_date: date,
-    config: DomainConfig,
+    procurement: list[ProcurementRecommendation],
 ) -> PipelineSnapshot:
-    approved_in, storage_used = _approved_inbound_and_storage(transfers, risks)
-    procurement = plan_procurement(
-        facilities=fac_map,
-        medicines=med_map,
-        forecasts=forecasts,
-        risks=risks,
-        lead_times=lead_times,
-        approved_inbound_by_pair=approved_in,
-        storage_used_by_facility=storage_used,
-        as_of_date=as_of_date,
-        config=config,
-    )
     insights = build_ranked_insights(
-        pairs=pairs,
-        fac_map=fac_map,
-        med_map=med_map,
-        forecasts=forecasts,
-        stockout_risks=risks,
-        lead_times=lead_times,
+        pairs=st.pairs,
+        fac_map=st.fac_map,
+        med_map=st.med_map,
+        forecasts=st.forecasts,
+        stockout_risks=st.risks,
+        lead_times=st.inp.lead_times,
         expiry_units_by_pair=expiry_by_pair,
         transfer_candidates=candidates,
         procurement_recs=procurement,
-        config=config,
+        config=st.inp.config,
     )
     kpis = aggregate_kpis(
-        stockout_risks=risks,
+        stockout_risks=st.risks,
         expiry_results=expiry_res,
         transfer_candidates=candidates,
-        persisted_transfers=transfers,
-        med_map=med_map,
+        persisted_transfers=st.inp.transfers,
+        med_map=st.med_map,
     )
     return PipelineSnapshot(
-        as_of_date, forecasts, risks, expiry_res, candidates, procurement, insights, kpis
+        st.inp.as_of_date,
+        st.forecasts,
+        st.risks,
+        expiry_res,
+        candidates,
+        procurement,
+        insights,
+        kpis,
     )
 
 
 def _run_post_expiry_stages(
-    pairs: list[tuple[int, int]],
-    fac_map: dict[int, FacilityInput],
-    med_map: dict[int, MedicineInput],
-    batches_by_pair: dict[tuple[int, int], list[BatchInput]],
-    forecasts: dict[tuple[int, int], ForecastResult],
-    risks: dict[tuple[int, int], StockoutRiskResult],
+    st: _PipelineState,
     expiry_bundle: tuple[
         list[BatchExpiryResult], dict[int, BatchExpiryResult], dict[tuple[int, int], int]
     ],
-    lead_times: dict[tuple[int, int], LeadTimeInput],
-    distances: dict[tuple[int, int], tuple[float, float]],
-    as_of_date: date,
-    seed: int,
-    transfers: list[PersistedTransferSummary],
-    config: DomainConfig,
 ) -> PipelineSnapshot:
     expiry_res, expiry_by_batch, expiry_by_pair = expiry_bundle
     candidates = optimize_redistribution(
-        facilities=fac_map,
-        medicines=med_map,
-        batches_by_pair=batches_by_pair,
-        forecasts=forecasts,
-        risks=risks,
+        facilities=st.fac_map,
+        medicines=st.med_map,
+        batches_by_pair=st.batches_by_pair,
+        forecasts=st.forecasts,
+        risks=st.risks,
         expiry_by_batch=expiry_by_batch,
-        lead_times=lead_times,
-        distances=distances,
-        as_of_date=as_of_date,
-        seed=seed,
-        config=config,
+        lead_times=st.inp.lead_times,
+        distances=st.inp.distances,
+        as_of_date=st.inp.as_of_date,
+        seed=st.inp.seed,
+        config=st.inp.config,
     )
-    return _run_procurement_and_kpis(
+    approved_in, storage_used = compute_approved_inbound_and_storage(st.inp.transfers, st.risks)
+    procurement = plan_procurement(
+        facilities=st.fac_map,
+        medicines=st.med_map,
+        forecasts=st.forecasts,
+        risks=st.risks,
+        lead_times=st.inp.lead_times,
+        approved_inbound_by_pair=approved_in,
+        storage_used_by_facility=storage_used,
+        as_of_date=st.inp.as_of_date,
+        config=st.inp.config,
+    )
+    return _run_insights_and_kpis(st, expiry_res, expiry_by_pair, candidates, procurement)
+
+
+def _run_forecast_risk_expiry(
+    inp: _PipelineInputs,
+) -> tuple[
+    _PipelineState,
+    tuple[list[BatchExpiryResult], dict[int, BatchExpiryResult], dict[tuple[int, int], int]],
+]:
+    fac_map, med_map = {f.id: f for f in inp.facilities}, {m.id: m for m in inp.medicines}
+    pairs = [
+        (f.id, m.id)
+        for f in inp.facilities
+        for m in inp.medicines
+        if (f.id, m.id) in inp.lead_times
+    ]
+    batches_by_pair = _group_batches(inp.batches)
+    forecasts = forecast_all_series(
+        pairs=pairs,
+        consumption_by_pair=inp.consumption_by_pair,
+        as_of_date=inp.as_of_date,
+        rng=np.random.default_rng(inp.seed + 11),
+        config=inp.config,
+    )
+    risks = _evaluate_risk_stage(
         pairs,
-        fac_map,
-        med_map,
         forecasts,
-        risks,
-        expiry_res,
-        expiry_by_pair,
-        lead_times,
-        candidates,
-        transfers,
-        as_of_date,
-        config,
+        batches_by_pair,
+        inp.lead_times,
+        med_map,
+        inp.as_of_date,
+        inp.seed,
+        inp.config,
     )
+    expiry = _evaluate_expiry_stage(
+        pairs, batches_by_pair, forecasts, risks, med_map, inp.as_of_date, inp.config
+    )
+    return _PipelineState(inp, pairs, fac_map, med_map, batches_by_pair, forecasts, risks), expiry
 
 
 def run_network_pipeline(
@@ -258,30 +283,11 @@ def run_network_pipeline(
         lead_times=lead_times,
         as_of_date=as_of_date,
     )
-    fac_map, med_map = {f.id: f for f in facilities}, {m.id: m for m in medicines}
-    pairs = [(f.id, m.id) for f in facilities for m in medicines if (f.id, m.id) in lead_times]
-    batches_by_pair = _group_batches(batches)
-    forecasts = forecast_all_series(
-        pairs=pairs,
-        consumption_by_pair=consumption_by_pair,
-        as_of_date=as_of_date,
-        rng=np.random.default_rng(seed + 11),
-        config=config,
-    )
-    risks = _evaluate_risk_stage(
-        pairs, forecasts, batches_by_pair, lead_times, med_map, as_of_date, seed, config
-    )
-    expiry_bundle = _evaluate_expiry_stage(
-        pairs, batches_by_pair, forecasts, risks, med_map, as_of_date, config
-    )
-    return _run_post_expiry_stages(
-        pairs,
-        fac_map,
-        med_map,
-        batches_by_pair,
-        forecasts,
-        risks,
-        expiry_bundle,
+    inp = _PipelineInputs(
+        facilities,
+        medicines,
+        batches,
+        consumption_by_pair,
         lead_times,
         distances,
         as_of_date,
@@ -289,3 +295,5 @@ def run_network_pipeline(
         persisted_transfers or [],
         config,
     )
+    state, expiry_bundle = _run_forecast_risk_expiry(inp)
+    return _run_post_expiry_stages(state, expiry_bundle)

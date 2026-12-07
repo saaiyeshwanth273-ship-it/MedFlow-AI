@@ -85,6 +85,38 @@ def _build_human_evidence(
     return exp_saved, cost, evidence
 
 
+def _assemble_human_orm(
+    req: CreateHumanTransferRequest,
+    actor: User,
+    ctx: TransferCheckContext,
+    after_risk: StockoutRiskResult,
+    metrics: tuple[int, int, float, date, EvidenceBundle],
+) -> TransferProposal:
+    shelf_days, exp_saved, cost, expires, evidence = metrics
+    return TransferProposal(
+        scenario_key=req.scenario,
+        from_facility_id=req.from_facility_id,
+        to_facility_id=req.to_facility_id,
+        medicine_id=req.medicine_id,
+        batch_id=req.batch_id,
+        quantity=req.quantity,
+        distance_km=round(ctx.distance_km, 2),
+        eta_hours=round(ctx.transit_hours, 2),
+        remaining_shelf_life_on_arrival_days=shelf_days,
+        estimated_cost=cost,
+        risk_before=ctx.receiver_risk.risk_level.value,
+        risk_after=after_risk.risk_level.value,
+        stockout_prob_before=ctx.receiver_risk.stockout_probability or 0.0,
+        stockout_prob_after=after_risk.stockout_probability or 0.0,
+        expiry_units_rescued=exp_saved,
+        status="PROPOSED",
+        proposal_source="HUMAN",
+        expires_on_date=expires,
+        requested_by_user_id=actor.id,
+        explanation_json=serialize_evidence_json(evidence),
+    )
+
+
 def build_human_proposal_row(
     req: CreateHumanTransferRequest,
     actor: User,
@@ -105,25 +137,7 @@ def build_human_proposal_row(
         batch_expiry_date=batch_orm.expiry_date,
         config=cfg,
     )
-    return TransferProposal(
-        scenario_key=req.scenario,
-        from_facility_id=req.from_facility_id,
-        to_facility_id=req.to_facility_id,
-        medicine_id=req.medicine_id,
-        batch_id=req.batch_id,
-        quantity=req.quantity,
-        distance_km=round(ctx.distance_km, 2),
-        eta_hours=round(ctx.transit_hours, 2),
-        remaining_shelf_life_on_arrival_days=(batch_orm.expiry_date - arrival).days,
-        estimated_cost=cost,
-        risk_before=ctx.receiver_risk.risk_level.value,
-        risk_after=after_risk.risk_level.value,
-        stockout_prob_before=ctx.receiver_risk.stockout_probability or 0.0,
-        stockout_prob_after=after_risk.stockout_probability or 0.0,
-        expiry_units_rescued=exp_saved,
-        status="PROPOSED",
-        proposal_source="HUMAN",
-        expires_on_date=expires,
-        requested_by_user_id=actor.id,
-        explanation_json=serialize_evidence_json(evidence),
+    shelf_days = (batch_orm.expiry_date - arrival).days
+    return _assemble_human_orm(
+        req, actor, ctx, after_risk, (shelf_days, exp_saved, cost, expires, evidence)
     )

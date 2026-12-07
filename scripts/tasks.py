@@ -8,7 +8,9 @@ Windows, macOS, and Linux.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -25,6 +27,87 @@ ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
 VENV_DIR = ROOT / ".venv"
+MIN_PYTHON = (3, 11)
+_SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def parse_semver(raw: str) -> tuple[int, int, int] | None:
+    """Parse a leading major.minor.patch tuple from a version string."""
+    match = _SEMVER_RE.search(raw.strip())
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def node_satisfies_engines(node_ver: tuple[int, int, int], engines_spec: str) -> bool:
+    """Evaluate package.json engines.node disjunctions of ^X.Y.Z and >=X.Y.Z clauses."""
+    for clause in engines_spec.split("||"):
+        token = clause.strip()
+        if not token:
+            continue
+        if token.startswith("^"):
+            floor = parse_semver(token[1:])
+            if floor is not None and node_ver[0] == floor[0] and node_ver >= floor:
+                return True
+        elif token.startswith(">="):
+            floor = parse_semver(token[2:])
+            if floor is not None and node_ver >= floor:
+                return True
+    return False
+
+
+def check_python_version(version_info: tuple[int, ...] | None = None) -> None:
+    """Abort with an actionable message if Python is older than 3.11."""
+    info = version_info if version_info is not None else tuple(sys.version_info[:3])
+    if tuple(info[:2]) < MIN_PYTHON:
+        found = ".".join(str(x) for x in info[:3])
+        sys.exit(
+            f"[tasks] Unsupported Python {found}. MedFlow AI requires Python >= 3.11. "
+            "Install Python 3.11+ (e.g. `py install 3.12` on Windows or from python.org) and retry."
+        )
+
+
+def check_node_version(
+    package_json: Path = FRONTEND_DIR / "package.json",
+    node_version_output: str | None = None,
+) -> None:
+    """Abort with an actionable message if Node.js is missing or violates package.json engines."""
+    if not package_json.is_file():
+        return
+    pkg = json.loads(package_json.read_text(encoding="utf-8"))
+    engines_spec = str(pkg.get("engines", {}).get("node", "")).strip()
+    if not engines_spec:
+        return
+
+    raw_ver = node_version_output
+    if raw_ver is None:
+        try:
+            proc = subprocess.run(
+                ["node", "--version"], capture_output=True, text=True, check=False
+            )
+        except FileNotFoundError:
+            sys.exit(
+                f"[tasks] Node.js not found on PATH. Frontend requires Node {engines_spec}. "
+                "Install a supported Node.js release from https://nodejs.org/ and retry."
+            )
+        if proc.returncode != 0:
+            sys.exit("[tasks] Unable to determine Node.js version (`node --version` failed).")
+        raw_ver = proc.stdout.strip()
+
+    parsed = parse_semver(raw_ver)
+    if parsed is None or not node_satisfies_engines(parsed, engines_spec):
+        sys.exit(
+            f"[tasks] Unsupported Node.js {raw_ver or '(unknown)'}. "
+            f"frontend/package.json requires Node {engines_spec} "
+            "(Vitest 5 / jsdom 31 do not support Node 20). "
+            "Upgrade Node.js to a supported version (22.22.2+, 24.15.0+, or 26+) and retry."
+        )
+
+
+def run_setup_preflight() -> None:
+    """Validate Python and Node.js runtimes before creating environments or installing packages."""
+    check_python_version()
+    check_node_version()
 
 
 def venv_python() -> Path:
@@ -86,12 +169,14 @@ def _wait_for_health(url: str, timeout_s: float = 25.0) -> None:
 
 def task_setup(_args: argparse.Namespace) -> None:
     """Install pinned backend and frontend dependencies into isolated environments."""
+    run_setup_preflight()
     py = ensure_venv()
     run_cmd([str(py), "-m", "pip", "install", "--upgrade", "pip"])
-    run_cmd([str(py), "-m", "pip", "install", "-r", str(BACKEND_DIR / "requirements.txt")])
     dev_req = BACKEND_DIR / "requirements-dev.txt"
     if dev_req.exists():
         run_cmd([str(py), "-m", "pip", "install", "-r", str(dev_req)])
+    else:
+        run_cmd([str(py), "-m", "pip", "install", "-r", str(BACKEND_DIR / "requirements.txt")])
     pkg_lock = FRONTEND_DIR / "package-lock.json"
     if pkg_lock.exists():
         run_cmd([npm_exe(), "ci"], cwd=FRONTEND_DIR)
@@ -104,7 +189,7 @@ def task_seed(_args: argparse.Namespace) -> None:
     py = venv_python()
     if not py.exists():
         sys.exit("Virtualenv missing. Run `python scripts/tasks.py setup` first.")
-    run_cmd([str(py), str(ROOT / "scripts" / "seed.py")])
+    run_cmd([str(py), "-m", "scripts.seed"], cwd=ROOT, env={"PYTHONPATH": str(BACKEND_DIR)})
 
 
 def task_build_frontend(_args: argparse.Namespace) -> None:
@@ -166,7 +251,7 @@ def task_e2e(args: argparse.Namespace) -> None:
                 "PYTHONPATH": str(BACKEND_DIR),
             }
         )
-        run_cmd([str(py), str(ROOT / "scripts" / "seed.py")], cwd=ROOT, env=common_env)
+        run_cmd([str(py), "-m", "scripts.seed"], cwd=ROOT, env=common_env)
 
         server = subprocess.Popen(
             [
@@ -219,7 +304,8 @@ def task_lint(_args: argparse.Namespace) -> None:
         ]
     )
     run_cmd([str(py), "-m", "ruff", "check", "--config", cfg, "backend/app", "tests", "scripts"])
-    run_cmd([str(py), "-m", "mypy", "--config-file", cfg, "app"], cwd=BACKEND_DIR)
+    run_cmd([str(py), str(ROOT / "scripts" / "check_function_length.py")])
+    run_cmd([str(py), "-m", "mypy", "--config-file", cfg, "backend/app", "tests"])
     if (FRONTEND_DIR / "package.json").exists():
         run_cmd([npm_exe(), "run", "lint"], cwd=FRONTEND_DIR)
         run_cmd([npm_exe(), "run", "typecheck"], cwd=FRONTEND_DIR)
@@ -263,7 +349,7 @@ def task_security(_args: argparse.Namespace) -> None:
 def task_benchmark(_args: argparse.Namespace) -> None:
     """Run the measured analytics and API latency benchmark script."""
     py = venv_python()
-    run_cmd([str(py), str(ROOT / "scripts" / "benchmark.py")])
+    run_cmd([str(py), "-m", "scripts.benchmark"], cwd=ROOT, env={"PYTHONPATH": str(BACKEND_DIR)})
 
 
 def task_package(_args: argparse.Namespace) -> None:

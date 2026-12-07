@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from datetime import date
 
 import numpy as np
@@ -13,7 +12,9 @@ from app.domain.fefo_helpers import (
     add_days,
     classify_stockout_risk,
     compute_safety_stock,
+    resolve_on_order_day,
     simulate_receiver_consumable_before_expiry,
+    summarize_percentiles,
     usable_batches_fefo,
 )
 from app.domain.types import (
@@ -22,6 +23,7 @@ from app.domain.types import (
     ForecastResult,
     LeadTimeInput,
     MedicineInput,
+    RiskLevel,
     StockoutRiskResult,
 )
 
@@ -32,14 +34,6 @@ __all__ = [
     "evaluate_stockout_risk",
     "simulate_receiver_consumable_before_expiry",
 ]
-
-
-def _resolve_on_order_day(lead_time: LeadTimeInput, as_of_date: date, horizon: int) -> int | None:
-    exp = lead_time.expected_delivery_date
-    if lead_time.on_order_quantity > 0 and exp is not None and exp > as_of_date:
-        delta = (exp - as_of_date).days
-        return delta if 1 <= delta <= horizon else None
-    return None
 
 
 def _init_fefo_arrays(
@@ -102,7 +96,7 @@ def _simulate_fefo_vectorised(
 ) -> NDArray[np.float64]:
     """Run vectorised FEFO depletion over (M trials, H days), returning fractional stockout day."""
     n_trials, horizon = demand_matrix.shape
-    on_order_day = _resolve_on_order_day(lead_time, as_of_date, horizon)
+    on_order_day = resolve_on_order_day(lead_time, as_of_date, horizon)
     if not usable_batches and on_order_day is None:
         return np.zeros(n_trials, dtype=np.float64)
     batch_rem, batch_exp = _init_fefo_arrays(
@@ -135,7 +129,7 @@ def _deterministic_p50_trajectory(
 ) -> tuple[float, ...]:
     rem = [float(b.available_quantity) for b in usable_batches]
     exp_days = [(b.expiry_date - as_of_date).days for b in usable_batches]
-    on_order_day = _resolve_on_order_day(lead_time, as_of_date, len(daily_p50))
+    on_order_day = resolve_on_order_day(lead_time, as_of_date, len(daily_p50))
     trajectory: list[float] = []
     for day, demand in enumerate(daily_p50, start=1):
         for idx, exp in enumerate(exp_days):
@@ -153,12 +147,6 @@ def _deterministic_p50_trajectory(
             need -= take
         trajectory.append(round(sum(rem), 2))
     return tuple(trajectory)
-
-
-def _format_percentile(val: float, horizon: int) -> tuple[float | None, bool]:
-    if not math.isfinite(val) or val > float(horizon):
-        return None, True
-    return round(val, 2), False
 
 
 def _sample_lead_times(
@@ -212,31 +200,17 @@ def _insufficient_stockout_result(
     )
 
 
-def _build_mc_result(
+def _pack_mc_result(
     forecast: ForecastResult,
     counts: tuple[int, int, float],
-    stockout_days: NDArray[np.float64],
-    lt_samples: NDArray[np.float64],
+    pcts: tuple[float | None, float | None, float | None, bool, bool, bool, str],
+    prob: float,
+    risk: RiskLevel,
+    horizon: int,
     traj: tuple[float, ...],
-    config: DomainConfig,
 ) -> StockoutRiskResult:
     usable_stock, expired_excluded, safety = counts
-    horizon = config.analysis_horizon_days
-    prob = round(float(np.mean(stockout_days < lt_samples)), 4)
-    r10, r50, r90 = np.percentile(stockout_days, [10, 50, 90])
-    p10, c10 = _format_percentile(float(r10), horizon)
-    p50, c50 = _format_percentile(float(r50), horizon)
-    p90, c90 = _format_percentile(float(r90), horizon)
-    label = (
-        f"No stockout within {horizon}-day horizon" if (c50 or p50 is None) else f"{p50:.1f} days"
-    )
-    risk = classify_stockout_risk(
-        stockout_probability=prob,
-        days_to_stockout_p50=p50,
-        usable_stock=usable_stock,
-        has_sufficient_history=True,
-        config=config,
-    )
+    p10, p50, p90, c10, c50, c90, label = pcts
     return StockoutRiskResult(
         forecast.facility_id,
         forecast.medicine_id,
@@ -258,6 +232,29 @@ def _build_mc_result(
         forecast.data_quality_flags,
         traj,
     )
+
+
+def _build_mc_result(
+    forecast: ForecastResult,
+    counts: tuple[int, int, float],
+    stockout_days: NDArray[np.float64],
+    lt_samples: NDArray[np.float64],
+    traj: tuple[float, ...],
+    config: DomainConfig,
+) -> StockoutRiskResult:
+    usable_stock = counts[0]
+    horizon = config.analysis_horizon_days
+    prob = round(float(np.mean(stockout_days < lt_samples)), 4)
+    r10, r50, r90 = np.percentile(stockout_days, [10, 50, 90])
+    pcts = summarize_percentiles(float(r10), float(r50), float(r90), horizon)
+    risk = classify_stockout_risk(
+        stockout_probability=prob,
+        days_to_stockout_p50=pcts[1],
+        usable_stock=usable_stock,
+        has_sufficient_history=True,
+        config=config,
+    )
+    return _pack_mc_result(forecast, counts, pcts, prob, risk, horizon, traj)
 
 
 def evaluate_stockout_risk(

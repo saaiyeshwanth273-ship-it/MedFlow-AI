@@ -33,6 +33,9 @@ export default function ProcurementPage() {
   } | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const requestKey = String(recPage);
+  const loading = loadedKey !== requestKey;
 
   const loadAll = useCallback(async () => {
     try {
@@ -62,6 +65,7 @@ export default function ProcurementPage() {
         setRecs(recRes.items);
         setRecTotal(recRes.total);
         setProposals(propRes.items);
+        setLoadedKey(requestKey);
       })
       .catch((err: unknown) => {
         if (active) {
@@ -69,12 +73,13 @@ export default function ProcurementPage() {
             kind: "error",
             msg: err instanceof ApiError ? err.message : "Failed to load procurement plan.",
           });
+          setLoadedKey(requestKey);
         }
       });
     return () => {
       active = false;
     };
-  }, [recPage]);
+  }, [recPage, requestKey]);
 
   const handleRequestOrder = async (rec: ProcurementRecommendationItem) => {
     setBusy(true);
@@ -139,6 +144,7 @@ export default function ProcurementPage() {
       </p>
 
       {banner && <StatusBanner kind={banner.kind} message={banner.msg} />}
+      {loading && !banner && <StatusBanner kind="info" message="Loading procurement plan..." />}
 
       <div className="card">
         <h2>Recommended External Orders</h2>

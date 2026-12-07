@@ -108,6 +108,22 @@ def _transfer_text(
     return headline, narrative, summary
 
 
+def _transfer_action(
+    summary: str, rb: StockoutRiskResult, ra: StockoutRiskResult, saved: int, cost: float
+) -> RankedAction:
+    return RankedAction(
+        1,
+        "APPROVE_TRANSFER",
+        summary,
+        rb.risk_level,
+        ra.risk_level,
+        rb.stockout_probability,
+        ra.stockout_probability,
+        saved,
+        cost,
+    )
+
+
 def build_transfer_evidence(
     *,
     donor: FacilityInput,
@@ -132,17 +148,8 @@ def build_transfer_evidence(
     headline, narrative, summary = _transfer_text(
         *args, *metrics, expiry_units_at_risk, expiry_units_saved, cost
     )
-    act = RankedAction(
-        1,
-        "APPROVE_TRANSFER",
-        summary,
-        risk_before.risk_level,
-        risk_after.risk_level,
-        risk_before.stockout_probability,
-        risk_after.stockout_probability,
-        expiry_units_saved,
-        cost,
-    )
+    act = _transfer_action(summary, risk_before, risk_after, expiry_units_saved, cost)
+    stats = (expiry_units_at_risk, expiry_units_saved, cost)
     return _assemble_bundle(
         headline,
         narrative,
@@ -150,7 +157,7 @@ def build_transfer_evidence(
         receiver_lead_time,
         risk_before,
         risk_after.stockout_probability,
-        (expiry_units_at_risk, expiry_units_saved, cost),
+        stats,
         (donor.name, receiver.name),
         (act,),
         config,
@@ -212,25 +219,24 @@ def build_stockout_evidence(
     )
 
 
-def _procurement_narrative(
+def _procurement_texts(
     fac: FacilityInput,
     med: MedicineInput,
     lt: LeadTimeInput,
     risk: StockoutRiskResult,
-    qty: int,
-    rop: float,
-    net_pos: int,
-    approved_in: int,
-    order_by: str,
-    cost: float,
-) -> str:
-    return (
+    order_details: tuple[int, float, int, int, str, float],
+) -> tuple[str, str, str]:
+    qty, rop, net_pos, approved_in, order_by, cost = order_details
+    headline = f"Procure {qty} {med.unit} of {med.generic_name} for {fac.name} by {order_by}"
+    narrative = (
         f"After {approved_in} approved inbound transfer units and {lt.on_order_quantity} on-order, "
         f"{fac.name} net stock is {net_pos} {med.unit}, below reorder point {rop:.1f} (safety "
         f"stock {risk.safety_stock:.1f}, lead time {lt.mean_lead_time_days:.1f}d). Ordering {qty} "
         f"{med.unit} (est. ${cost:.2f}) by {order_by} restores coverage within MOQ ({med.moq}), "
         f"pack size ({med.pack_size}), shelf life, and storage limits."
     )
+    summary = f"Order {qty} {med.unit} by {order_by} (${cost:.2f})."
+    return headline, narrative, summary
 
 
 def build_procurement_evidence(
@@ -249,15 +255,7 @@ def build_procurement_evidence(
     config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
 ) -> EvidenceBundle:
     """Build structured evidence explaining a post-redistribution procurement recommendation."""
-    headline = (
-        f"Procure {recommended_quantity} {medicine.unit} of {medicine.generic_name} "
-        f"for {facility.name} by {order_by_str}"
-    )
-    narrative = _procurement_narrative(
-        facility,
-        medicine,
-        lead_time,
-        risk,
+    details = (
         recommended_quantity,
         reorder_point,
         net_position,
@@ -265,10 +263,8 @@ def build_procurement_evidence(
         order_by_str,
         estimated_cost,
     )
+    headline, narrative, summary = _procurement_texts(facility, medicine, lead_time, risk, details)
     prob_after = 0.05 if risk.stockout_probability is not None else None
-    summary = (
-        f"Order {recommended_quantity} {medicine.unit} by {order_by_str} (${estimated_cost:.2f})."
-    )
     act = _procurement_action(summary, risk, prob_after)
     return _assemble_bundle(
         headline,
