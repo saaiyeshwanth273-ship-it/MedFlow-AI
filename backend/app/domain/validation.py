@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import TypedDict, Unpack
 
 import numpy as np
 from numpy.typing import NDArray
@@ -38,21 +39,50 @@ class PreparedSeries:
     flags: tuple[str, ...]
 
 
-def validate_network_inputs(
-    *,
-    facilities: list[FacilityInput],
-    medicines: list[MedicineInput],
-    batches: list[BatchInput],
-    consumption_by_pair: dict[tuple[int, int], list[ConsumptionPoint]],
-    lead_times: dict[tuple[int, int], LeadTimeInput],
-    as_of_date: date,
-) -> None:
+@dataclass(frozen=True)
+class NetworkValidationInput:
+    """Network entity bundle validated for structural invariants."""
+
+    facilities: list[FacilityInput]
+    medicines: list[MedicineInput]
+    batches: list[BatchInput]
+    consumption_by_pair: dict[tuple[int, int], list[ConsumptionPoint]]
+    lead_times: dict[tuple[int, int], LeadTimeInput]
+    as_of_date: date
+
+
+class NetworkValidationKwargs(TypedDict):
+    """Keyword-argument contract for ``validate_network_inputs``."""
+
+    facilities: list[FacilityInput]
+    medicines: list[MedicineInput]
+    batches: list[BatchInput]
+    consumption_by_pair: dict[tuple[int, int], list[ConsumptionPoint]]
+    lead_times: dict[tuple[int, int], LeadTimeInput]
+    as_of_date: date
+
+
+@dataclass(frozen=True)
+class _ImputeContext:
+    raw: NDArray[np.float64]
+    observed_vals: NDArray[np.float64]
+    start_date: date
+    weekday_buckets: dict[int, list[float]]
+    is_intermittent: bool
+
+
+def validate_network_input_bundle(inp: NetworkValidationInput) -> None:
     """Reject negative values, duplicates, impossible dates, and unknown references."""
-    fac_ids = _validate_facilities(facilities)
-    med_ids = _validate_medicines(medicines)
-    _validate_batches(batches, fac_ids, med_ids)
-    _validate_consumption(consumption_by_pair, fac_ids, med_ids, as_of_date)
-    _validate_lead_times(lead_times, fac_ids, med_ids)
+    fac_ids = _validate_facilities(inp.facilities)
+    med_ids = _validate_medicines(inp.medicines)
+    _validate_batches(inp.batches, fac_ids, med_ids)
+    _validate_consumption(inp.consumption_by_pair, fac_ids, med_ids, inp.as_of_date)
+    _validate_lead_times(inp.lead_times, fac_ids, med_ids)
+
+
+def validate_network_inputs(**kwargs: Unpack[NetworkValidationKwargs]) -> None:
+    """Reject negative values, duplicates, impossible dates, and unknown references."""
+    validate_network_input_bundle(NetworkValidationInput(**kwargs))
 
 
 def _validate_facilities(facilities: list[FacilityInput]) -> set[int]:
@@ -155,29 +185,25 @@ def _build_calendar_grid(
 
 
 def _impute_missing_days(
-    raw: NDArray[np.float64],
-    observed_vals: NDArray[np.float64],
-    start_date: date,
-    weekday_buckets: dict[int, list[float]],
-    is_intermittent: bool,
+    ctx: _ImputeContext,
     config: DomainConfig,
 ) -> tuple[NDArray[np.float64], list[str]]:
-    imputed = raw.copy()
-    total_span = raw.size
-    missing_days = int(total_span - observed_vals.size)
+    imputed = ctx.raw.copy()
+    total_span = ctx.raw.size
+    missing_days = int(total_span - ctx.observed_vals.size)
     extra_flags: list[str] = []
     if missing_days == 0:
         return imputed, extra_flags
-    if is_intermittent:
+    if ctx.is_intermittent:
         extra_flags.append("MISSING_DAYS_SKIPPED_INTERMITTENT")
         imputed[np.isnan(imputed)] = 0.0
     else:
         extra_flags.append("MISSING_DAYS_IMPUTED")
-        overall_median = float(np.median(observed_vals))
+        overall_median = float(np.median(ctx.observed_vals))
         for offset in range(total_span):
             if np.isnan(imputed[offset]):
-                wd = (start_date + timedelta(days=offset)).weekday()
-                bucket = weekday_buckets.get(wd)
+                wd = (ctx.start_date + timedelta(days=offset)).weekday()
+                bucket = ctx.weekday_buckets.get(wd)
                 imputed[offset] = float(np.median(bucket)) if bucket else overall_median
     if missing_days / total_span > config.high_missing_ratio_threshold:
         extra_flags.append("HIGH_MISSING_DATA")
@@ -223,9 +249,8 @@ def prepare_daily_series(
     zero_ratio = float(np.mean(obs == 0.0)) if obs_days > 0 else 1.0
     is_int = zero_ratio >= config.intermittent_zero_ratio
     flags = _history_flags(obs_days, is_int, config)
-    imputed, miss_flags = _impute_missing_days(
-        raw, obs, start_date, weekday_buckets, is_int, config
-    )
+    ctx = _ImputeContext(raw, obs, start_date, weekday_buckets, is_int)
+    imputed, miss_flags = _impute_missing_days(ctx, config)
     return PreparedSeries(
         facility_id,
         medicine_id,

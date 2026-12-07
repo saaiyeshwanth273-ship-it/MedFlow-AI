@@ -16,7 +16,7 @@ from app.core.config import Settings
 from app.db.models import User
 from app.repositories.inventory_repo import InventoryRepository
 from app.schemas.auth import AuthMeResponse, LoginRequest, UserProfileResponse
-from app.services.auth_service import authenticate_user, revoke_user_session
+from app.services.auth_service import LoginAttempt, authenticate_user, revoke_user_session
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -53,11 +53,14 @@ def login(
     """Authenticate user and issue httpOnly JWT cookie plus double-submit CSRF cookie."""
     container = get_container(request)
     cfg = container.settings
-    user, jwt_token, csrf_token = authenticate_user(
-        db,
+    attempt = LoginAttempt(
         username=payload.username,
         password=payload.password,
         client_ip=get_client_ip(request),
+    )
+    user, jwt_token, csrf_token = authenticate_user(
+        db,
+        attempt=attempt,
         settings=cfg,
         limiter=container.rate_limiter,
     )

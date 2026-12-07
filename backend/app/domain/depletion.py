@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
+from typing import NotRequired, TypedDict, Unpack
 
 import numpy as np
 from numpy.typing import NDArray
 
 from app.domain.config import DEFAULT_DOMAIN_CONFIG, DomainConfig
 from app.domain.fefo_helpers import (
+    ReceiverConsumabilityInput,
     add_days,
     classify_stockout_risk,
     compute_safety_stock,
     resolve_on_order_day,
     simulate_receiver_consumable_before_expiry,
+    simulate_receiver_consumable_for_input,
     summarize_percentiles,
     usable_batches_fefo,
 )
@@ -28,12 +32,69 @@ from app.domain.types import (
 )
 
 __all__ = [
+    "ReceiverConsumabilityInput",
+    "StockoutRiskRequest",
     "add_days",
     "classify_stockout_risk",
     "compute_safety_stock",
     "evaluate_stockout_risk",
+    "evaluate_stockout_risk_request",
     "simulate_receiver_consumable_before_expiry",
+    "simulate_receiver_consumable_for_input",
 ]
+
+
+@dataclass(frozen=True)
+class StockoutRiskRequest:
+    """Inputs for evaluating FEFO depletion and Monte Carlo stockout risk."""
+
+    forecast: ForecastResult
+    batches: list[BatchInput]
+    lead_time: LeadTimeInput
+    medicine: MedicineInput
+    as_of_date: date
+    rng: np.random.Generator
+    config: DomainConfig = DEFAULT_DOMAIN_CONFIG
+
+
+class StockoutRiskKwargs(TypedDict):
+    """Keyword-argument contract for ``evaluate_stockout_risk``."""
+
+    forecast: ForecastResult
+    batches: list[BatchInput]
+    lead_time: LeadTimeInput
+    medicine: MedicineInput
+    as_of_date: date
+    rng: np.random.Generator
+    config: NotRequired[DomainConfig]
+
+
+@dataclass(frozen=True)
+class _FefoSimState:
+    batch_rem: NDArray[np.float64]
+    batch_exp: NDArray[np.int64]
+    on_order_day: int | None
+    on_order_qty: int
+    active: NDArray[np.bool_]
+    stockout_days: NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class _McSamples:
+    counts: tuple[int, int, float]
+    stockout_days: NDArray[np.float64]
+    lt_samples: NDArray[np.float64]
+    traj: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class _McOutcome:
+    counts: tuple[int, int, float]
+    pcts: tuple[float | None, float | None, float | None, bool, bool, bool, str]
+    prob: float
+    risk: RiskLevel
+    horizon: int
+    traj: tuple[float, ...]
 
 
 def _init_fefo_arrays(
@@ -55,35 +116,30 @@ def _init_fefo_arrays(
 
 
 def _step_fefo_day(
-    batch_rem: NDArray[np.float64],
-    batch_exp: NDArray[np.int64],
+    state: _FefoSimState,
     demand: NDArray[np.float64],
     day: int,
-    on_order_day: int | None,
-    on_order_qty: int,
-    active: NDArray[np.bool_],
-    stockout_days: NDArray[np.float64],
 ) -> None:
-    expired_cols = batch_exp < day
+    expired_cols = state.batch_exp < day
     if np.any(expired_cols):
-        batch_rem[:, expired_cols] = 0.0
-    if on_order_day is not None and day == on_order_day:
-        batch_rem[:, -1] += float(on_order_qty)
-    avail_before = np.sum(batch_rem, axis=1)
+        state.batch_rem[:, expired_cols] = 0.0
+    if state.on_order_day is not None and day == state.on_order_day:
+        state.batch_rem[:, -1] += float(state.on_order_qty)
+    avail_before = np.sum(state.batch_rem, axis=1)
     remaining = demand.copy()
-    for k in range(batch_rem.shape[1]):
-        if np.all(batch_rem[:, k] <= 0.0):
+    for k in range(state.batch_rem.shape[1]):
+        if np.all(state.batch_rem[:, k] <= 0.0):
             continue
-        taken = np.minimum(batch_rem[:, k], remaining)
-        batch_rem[:, k] -= taken
+        taken = np.minimum(state.batch_rem[:, k], remaining)
+        state.batch_rem[:, k] -= taken
         remaining -= taken
-    avail_after = np.sum(batch_rem, axis=1)
-    depleted = active & ((remaining > 1e-9) | (avail_after <= 1e-9))
+    avail_after = np.sum(state.batch_rem, axis=1)
+    depleted = state.active & ((remaining > 1e-9) | (avail_after <= 1e-9))
     if np.any(depleted):
         safe_d = np.where(demand > 1e-9, demand, 1.0)
         frac = np.clip(avail_before / safe_d, 0.0, 1.0)
-        stockout_days[depleted] = (day - 1) + frac[depleted]
-        active[depleted] = False
+        state.stockout_days[depleted] = (day - 1) + frac[depleted]
+        state.active[depleted] = False
 
 
 def _simulate_fefo_vectorised(
@@ -102,22 +158,19 @@ def _simulate_fefo_vectorised(
     batch_rem, batch_exp = _init_fefo_arrays(
         usable_batches, n_trials, as_of_date, on_order_day, shelf_life_days
     )
-    stockout_days = np.full(n_trials, float(horizon + 1), dtype=np.float64)
-    active = np.ones(n_trials, dtype=bool)
+    state = _FefoSimState(
+        batch_rem=batch_rem,
+        batch_exp=batch_exp,
+        on_order_day=on_order_day,
+        on_order_qty=lead_time.on_order_quantity,
+        active=np.ones(n_trials, dtype=bool),
+        stockout_days=np.full(n_trials, float(horizon + 1), dtype=np.float64),
+    )
     for day in range(1, horizon + 1):
-        _step_fefo_day(
-            batch_rem,
-            batch_exp,
-            demand_matrix[:, day - 1],
-            day,
-            on_order_day,
-            lead_time.on_order_quantity,
-            active,
-            stockout_days,
-        )
-        if not np.any(active):
+        _step_fefo_day(state, demand_matrix[:, day - 1], day)
+        if not np.any(state.active):
             break
-    return stockout_days
+    return state.stockout_days
 
 
 def _deterministic_p50_trajectory(
@@ -200,17 +253,9 @@ def _insufficient_stockout_result(
     )
 
 
-def _pack_mc_result(
-    forecast: ForecastResult,
-    counts: tuple[int, int, float],
-    pcts: tuple[float | None, float | None, float | None, bool, bool, bool, str],
-    prob: float,
-    risk: RiskLevel,
-    horizon: int,
-    traj: tuple[float, ...],
-) -> StockoutRiskResult:
-    usable_stock, expired_excluded, safety = counts
-    p10, p50, p90, c10, c50, c90, label = pcts
+def _pack_mc_result(forecast: ForecastResult, outcome: _McOutcome) -> StockoutRiskResult:
+    usable_stock, expired_excluded, safety = outcome.counts
+    p10, p50, p90, c10, c50, c90, label = outcome.pcts
     return StockoutRiskResult(
         forecast.facility_id,
         forecast.medicine_id,
@@ -223,29 +268,24 @@ def _pack_mc_result(
         c10,
         c50,
         c90,
-        horizon,
+        outcome.horizon,
         label,
-        prob,
-        risk,
+        outcome.prob,
+        outcome.risk,
         forecast.method,
         forecast.confidence,
         forecast.data_quality_flags,
-        traj,
+        outcome.traj,
     )
 
 
 def _build_mc_result(
-    forecast: ForecastResult,
-    counts: tuple[int, int, float],
-    stockout_days: NDArray[np.float64],
-    lt_samples: NDArray[np.float64],
-    traj: tuple[float, ...],
-    config: DomainConfig,
+    forecast: ForecastResult, samples: _McSamples, config: DomainConfig
 ) -> StockoutRiskResult:
-    usable_stock = counts[0]
+    usable_stock = samples.counts[0]
     horizon = config.analysis_horizon_days
-    prob = round(float(np.mean(stockout_days < lt_samples)), 4)
-    r10, r50, r90 = np.percentile(stockout_days, [10, 50, 90])
+    prob = round(float(np.mean(samples.stockout_days < samples.lt_samples)), 4)
+    r10, r50, r90 = np.percentile(samples.stockout_days, [10, 50, 90])
     pcts = summarize_percentiles(float(r10), float(r50), float(r90), horizon)
     risk = classify_stockout_risk(
         stockout_probability=prob,
@@ -254,44 +294,48 @@ def _build_mc_result(
         has_sufficient_history=True,
         config=config,
     )
-    return _pack_mc_result(forecast, counts, pcts, prob, risk, horizon, traj)
+    outcome = _McOutcome(samples.counts, pcts, prob, risk, horizon, samples.traj)
+    return _pack_mc_result(forecast, outcome)
 
 
-def evaluate_stockout_risk(
-    *,
-    forecast: ForecastResult,
-    batches: list[BatchInput],
-    lead_time: LeadTimeInput,
-    medicine: MedicineInput,
-    as_of_date: date,
-    rng: np.random.Generator,
-    config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
-) -> StockoutRiskResult:
+def evaluate_stockout_risk_request(req: StockoutRiskRequest) -> StockoutRiskResult:
     """Simulate FEFO depletion and Monte Carlo stockout probability over the unified horizon."""
-    usable_batches, expired_excluded = usable_batches_fefo(batches, as_of_date)
+    usable_batches, expired_excluded = usable_batches_fefo(req.batches, req.as_of_date)
     usable_stock = sum(b.available_quantity for b in usable_batches)
-    if forecast.method == ForecastMethod.INSUFFICIENT_HISTORY:
-        return _insufficient_stockout_result(forecast, usable_stock, expired_excluded, config)
+    if req.forecast.method == ForecastMethod.INSUFFICIENT_HISTORY:
+        return _insufficient_stockout_result(
+            req.forecast, usable_stock, expired_excluded, req.config
+        )
     safety = compute_safety_stock(
-        daily_demand_mean=forecast.mean_daily_demand,
-        daily_demand_std=forecast.daily_residual_std,
-        lead_time=lead_time,
-        criticality=medicine.criticality,
-        config=config,
+        daily_demand_mean=req.forecast.mean_daily_demand,
+        daily_demand_std=req.forecast.daily_residual_std,
+        lead_time=req.lead_time,
+        criticality=req.medicine.criticality,
+        config=req.config,
     )
-    boot_arr = np.asarray(forecast.bootstrap_paths, dtype=np.float64)
-    demand_matrix = boot_arr[rng.integers(0, boot_arr.shape[0], size=config.mc_trials)]
+    boot_arr = np.asarray(req.forecast.bootstrap_paths, dtype=np.float64)
+    demand_matrix = boot_arr[req.rng.integers(0, boot_arr.shape[0], size=req.config.mc_trials)]
     stockout_days = _simulate_fefo_vectorised(
         usable_batches=usable_batches,
         demand_matrix=demand_matrix,
-        as_of_date=as_of_date,
-        lead_time=lead_time,
-        shelf_life_days=medicine.shelf_life_days,
+        as_of_date=req.as_of_date,
+        lead_time=req.lead_time,
+        shelf_life_days=req.medicine.shelf_life_days,
     )
-    lt_samples = _sample_lead_times(lead_time, config.analysis_horizon_days, config.mc_trials, rng)
+    lt_samples = _sample_lead_times(
+        req.lead_time, req.config.analysis_horizon_days, req.config.mc_trials, req.rng
+    )
     traj = _deterministic_p50_trajectory(
-        usable_batches, forecast.daily_p50, as_of_date, lead_time, medicine.shelf_life_days
+        usable_batches,
+        req.forecast.daily_p50,
+        req.as_of_date,
+        req.lead_time,
+        req.medicine.shelf_life_days,
     )
-    return _build_mc_result(
-        forecast, (usable_stock, expired_excluded, safety), stockout_days, lt_samples, traj, config
-    )
+    samples = _McSamples((usable_stock, expired_excluded, safety), stockout_days, lt_samples, traj)
+    return _build_mc_result(req.forecast, samples, req.config)
+
+
+def evaluate_stockout_risk(**kwargs: Unpack[StockoutRiskKwargs]) -> StockoutRiskResult:
+    """Simulate FEFO depletion and Monte Carlo stockout probability over the unified horizon."""
+    return evaluate_stockout_risk_request(StockoutRiskRequest(**kwargs))

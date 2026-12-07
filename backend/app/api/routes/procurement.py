@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
     get_container,
-    get_current_user,
     get_db,
     require_csrf,
     require_planner_or_officer,
-    require_supply_officer,
+)
+from app.api.query_params import (
+    AuthedRequestDeps,
+    OfficerActionDeps,
+    ProcurementProposalsQueryParams,
+    ProcurementRecsQueryParams,
 )
 from app.db.models import User
 from app.repositories.inventory_repo import InventoryRepository
-from app.repositories.proposal_repo import ProposalRepository
-from app.schemas.common import PaginatedResponse, ScenarioKey
+from app.repositories.proposal_repo import ProcurementListQuery, ProposalRepository
+from app.schemas.common import PaginatedResponse
 from app.schemas.procurement import (
     CreateProcurementProposalRequest,
     ProcurementProposalResponse,
@@ -37,16 +41,11 @@ router = APIRouter(prefix="/procurement", tags=["procurement"])
 
 @router.get("/recommendations", response_model=PaginatedResponse[ProcurementRecommendationResponse])
 def list_procurement_recommendations(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    facility_id: int | None = Query(default=None, ge=1),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[ProcurementRecsQueryParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[ProcurementRecommendationResponse]:
     """Return paginated procurement recommendations computed AFTER redistribution."""
-    analysis = get_container(request).analytics.get_analysis(db, scenario)
+    analysis = ctx.container.analytics.get_analysis(ctx.db, params.scenario)
     loaded, snap = analysis.loaded, analysis.snapshot
     fac_map = {f.id: f for f in loaded.facilities}
     med_map = {m.id: m for m in loaded.medicines}
@@ -54,41 +53,42 @@ def list_procurement_recommendations(
     recs = [
         procurement_rec_to_schema(r, fac_map[r.facility_id], med_map[r.medicine_id])
         for r in snap.procurement_recommendations
-        if facility_id is None or r.facility_id == facility_id
+        if params.facility_id is None or r.facility_id == params.facility_id
     ]
-    start = (page - 1) * page_size
+    start = (params.page - 1) * params.page_size
     return PaginatedResponse(
-        items=recs[start : start + page_size], total=len(recs), page=page, page_size=page_size
+        items=recs[start : start + params.page_size],
+        total=len(recs),
+        page=params.page,
+        page_size=params.page_size,
     )
 
 
 @router.get("/proposals", response_model=PaginatedResponse[ProcurementProposalResponse])
 def list_procurement_proposals(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    status: Literal["PROPOSED", "APPROVED", "REJECTED", "EXPIRED"] | None = Query(default=None),
-    facility_id: int | None = Query(default=None, ge=1),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[ProcurementProposalsQueryParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[ProcurementProposalResponse]:
     """Return paginated persisted procurement proposals."""
-    meta = InventoryRepository(db).get_metadata(scenario)
-    prop_repo = ProposalRepository(db)
-    if prop_repo.sweep_expired_procurements(scenario, meta.as_of_date):
-        db.commit()
-        get_container(request).analytics.invalidate(scenario)
+    meta = InventoryRepository(ctx.db).get_metadata(params.scenario)
+    prop_repo = ProposalRepository(ctx.db)
+    if prop_repo.sweep_expired_procurements(params.scenario, meta.as_of_date):
+        ctx.db.commit()
+        ctx.container.analytics.invalidate(params.scenario)
 
-    rows, total = prop_repo.list_procurements(
-        scenario_key=scenario,
-        page=page,
-        page_size=page_size,
-        status=status,
-        facility_id=facility_id,
+    query = ProcurementListQuery(
+        scenario_key=params.scenario,
+        page=params.page,
+        page_size=params.page_size,
+        status=params.status,
+        facility_id=params.facility_id,
     )
+    rows, total = prop_repo.list_procurements(query)
     return PaginatedResponse(
-        items=serialize_procurement_proposals(db, rows), total=total, page=page, page_size=page_size
+        items=serialize_procurement_proposals(ctx.db, rows),
+        total=total,
+        page=params.page,
+        page_size=params.page_size,
     )
 
 
@@ -110,18 +110,15 @@ def create_proposal(
 def approve_proposal(
     proposal_id: int,
     payload: ProposalDecisionRequest,
-    request: Request,
-    actor: User = Depends(require_supply_officer),
-    _csrf: User = Depends(require_csrf),
-    db: Session = Depends(get_db),
+    ctx: Annotated[OfficerActionDeps, Depends()],
 ) -> ProcurementProposalResponse:
     """Approve a procurement proposal (supply_officer only, non-self-approval, optimistic lock)."""
     return approve_procurement_proposal(
-        db,
+        ctx.db,
         proposal_id=proposal_id,
         decision_note=payload.decision_note,
-        actor=actor,
-        analytics=get_container(request).analytics,
+        actor=ctx.actor,
+        analytics=ctx.container.analytics,
     )
 
 
@@ -129,16 +126,13 @@ def approve_proposal(
 def reject_proposal(
     proposal_id: int,
     payload: RejectDecisionRequest,
-    request: Request,
-    actor: User = Depends(require_supply_officer),
-    _csrf: User = Depends(require_csrf),
-    db: Session = Depends(get_db),
+    ctx: Annotated[OfficerActionDeps, Depends()],
 ) -> ProcurementProposalResponse:
     """Reject a procurement proposal with mandatory audit reason (supply_officer only)."""
     return reject_procurement_proposal(
-        db,
+        ctx.db,
         proposal_id=proposal_id,
         decision_note=payload.decision_note,
-        actor=actor,
-        analytics=get_container(request).analytics,
+        actor=ctx.actor,
+        analytics=ctx.container.analytics,
     )

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import date
+from typing import NotRequired, TypedDict, Unpack
 
 import numpy as np
 
@@ -16,6 +18,29 @@ from app.domain.types import (
     ForecastResult,
     MedicineInput,
 )
+
+
+@dataclass(frozen=True)
+class BatchExpiryRequest:
+    """Inputs for evaluating deterministic FEFO expiry wastage across batches."""
+
+    batches: list[BatchInput]
+    forecast: ForecastResult
+    medicine: MedicineInput
+    as_of_date: date
+    donor_has_surplus: bool
+    config: DomainConfig = DEFAULT_DOMAIN_CONFIG
+
+
+class BatchExpiryKwargs(TypedDict):
+    """Keyword-argument contract for ``evaluate_batch_expiry``."""
+
+    batches: list[BatchInput]
+    forecast: ForecastResult
+    medicine: MedicineInput
+    as_of_date: date
+    donor_has_surplus: bool
+    config: NotRequired[DomainConfig]
 
 
 def _expired_batch_result(
@@ -41,9 +66,7 @@ def _usable_batch_result(
     batch: BatchInput,
     consumed_val: float,
     days_left: int,
-    medicine: MedicineInput,
-    donor_has_surplus: bool,
-    config: DomainConfig,
+    req: BatchExpiryRequest,
 ) -> BatchExpiryResult:
     avail = batch.available_quantity
     consumed = min(float(avail), consumed_val)
@@ -51,8 +74,8 @@ def _usable_batch_result(
     action = _classify_expiry_action(
         days_left=days_left,
         units_at_risk=units_at_risk,
-        donor_has_surplus=donor_has_surplus,
-        config=config,
+        donor_has_surplus=req.donor_has_surplus,
+        config=req.config,
     )
     return BatchExpiryResult(
         batch_id=batch.id,
@@ -64,41 +87,36 @@ def _usable_batch_result(
         days_to_expiry=days_left,
         projected_consumed_before_expiry=round(consumed, 2),
         units_at_risk=units_at_risk,
-        cost_at_risk=round(units_at_risk * medicine.unit_cost, 2),
+        cost_at_risk=round(units_at_risk * req.medicine.unit_cost, 2),
         recommended_action=action,
     )
 
 
-def evaluate_batch_expiry(
-    *,
-    batches: list[BatchInput],
-    forecast: ForecastResult,
-    medicine: MedicineInput,
-    as_of_date: date,
-    donor_has_surplus: bool,
-    config: DomainConfig = DEFAULT_DOMAIN_CONFIG,
-) -> list[BatchExpiryResult]:
+def evaluate_batch_expiry_request(req: BatchExpiryRequest) -> list[BatchExpiryResult]:
     """Simulate deterministic P50 FEFO consumption across batches to flag expiry wastage."""
-    sorted_batches = sorted(batches, key=lambda b: (b.expiry_date, b.id))
+    sorted_batches = sorted(req.batches, key=lambda b: (b.expiry_date, b.id))
     results: list[BatchExpiryResult] = []
     usable: list[BatchInput] = []
     for batch in sorted_batches:
-        days_left = (batch.expiry_date - as_of_date).days
+        days_left = (batch.expiry_date - req.as_of_date).days
         if days_left <= 0:
-            results.append(_expired_batch_result(batch, days_left, medicine))
+            results.append(_expired_batch_result(batch, days_left, req.medicine))
         elif batch.available_quantity > 0:
             usable.append(batch)
     if not usable:
         return results
-    consumed_by_id = _simulate_fefo_consumption_by_batch(usable, forecast, as_of_date, config)
+    consumed_by_id = _simulate_fefo_consumption_by_batch(
+        usable, req.forecast, req.as_of_date, req.config
+    )
     for batch in usable:
-        days_left = (batch.expiry_date - as_of_date).days
-        results.append(
-            _usable_batch_result(
-                batch, consumed_by_id[batch.id], days_left, medicine, donor_has_surplus, config
-            )
-        )
+        days_left = (batch.expiry_date - req.as_of_date).days
+        results.append(_usable_batch_result(batch, consumed_by_id[batch.id], days_left, req))
     return results
+
+
+def evaluate_batch_expiry(**kwargs: Unpack[BatchExpiryKwargs]) -> list[BatchExpiryResult]:
+    """Simulate deterministic P50 FEFO consumption across batches to flag expiry wastage."""
+    return evaluate_batch_expiry_request(BatchExpiryRequest(**kwargs))
 
 
 def _simulate_fefo_consumption_by_batch(

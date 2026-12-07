@@ -22,6 +22,7 @@ export default tseslint.config(
       ...jsxA11y.flatConfigs.recommended.rules,
       "react/no-danger": "off",
       "@typescript-eslint/no-explicit-any": "error",
+      "max-lines": ["error", 300],
       "no-restricted-syntax": [
         "error",
         {
@@ -33,6 +34,12 @@ export default tseslint.config(
           message: "dangerouslySetInnerHTML is forbidden for XSS safety.",
         },
       ],
+    },
+  },
+  {
+    files: ["**/pages/**/*.tsx", "**/components/**/*.tsx", "**/App.tsx"],
+    rules: {
+      "max-lines-per-function": ["error", 60],
     },
   },
 );

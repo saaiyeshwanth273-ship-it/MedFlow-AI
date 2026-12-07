@@ -1,31 +1,36 @@
 import type { EvidenceItem } from "../api/types";
 import { RiskBadge } from "./RiskBadge";
 
+function EvidenceMeta({ evidence }: { evidence: EvidenceItem }) {
+  return (
+    <div className="evidence-meta">
+      <span>
+        <strong>Confidence:</strong> {evidence.confidence}
+      </span>
+      <span>
+        <strong>Usable stock:</strong> {evidence.usable_stock}
+      </span>
+      <span>
+        <strong>Forecast demand:</strong> {evidence.daily_demand_p50.toFixed(2)}/day (
+        {evidence.demand_trend_pct >= 0 ? "+" : ""}
+        {evidence.demand_trend_pct.toFixed(1)}%)
+      </span>
+      <span>
+        <strong>Lead time:</strong> {evidence.lead_time_mean_days.toFixed(1)} days
+      </span>
+      <span>
+        <strong>Depletion:</strong> {evidence.days_to_stockout_label}
+      </span>
+    </div>
+  );
+}
+
 export function EvidencePanel({ evidence }: { evidence: EvidenceItem }) {
   return (
     <section className="evidence-box" aria-label={`Evidence for ${evidence.headline}`}>
       <h3>{evidence.headline}</h3>
       <p>{evidence.narrative}</p>
-
-      <div className="evidence-meta">
-        <span>
-          <strong>Confidence:</strong> {evidence.confidence}
-        </span>
-        <span>
-          <strong>Usable stock:</strong> {evidence.usable_stock}
-        </span>
-        <span>
-          <strong>Forecast demand:</strong> {evidence.daily_demand_p50.toFixed(2)}/day (
-          {evidence.demand_trend_pct >= 0 ? "+" : ""}
-          {evidence.demand_trend_pct.toFixed(1)}%)
-        </span>
-        <span>
-          <strong>Lead time:</strong> {evidence.lead_time_mean_days.toFixed(1)} days
-        </span>
-        <span>
-          <strong>Depletion:</strong> {evidence.days_to_stockout_label}
-        </span>
-      </div>
+      <EvidenceMeta evidence={evidence} />
 
       {evidence.ranked_actions.length > 0 && (
         <div>

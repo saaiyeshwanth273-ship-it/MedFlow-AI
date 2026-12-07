@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, cast
 
@@ -10,6 +11,41 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError
 from app.db.models import ProcurementProposal, StockBatch, TransferProposal
+
+
+@dataclass(frozen=True)
+class TransferListQuery:
+    """Paginated filter specification for listing transfer proposals."""
+
+    scenario_key: str
+    page: int
+    page_size: int
+    status: str | None = None
+    facility_id: int | None = None
+    medicine_id: int | None = None
+
+
+@dataclass(frozen=True)
+class ProcurementListQuery:
+    """Paginated filter specification for listing procurement proposals."""
+
+    scenario_key: str
+    page: int
+    page_size: int
+    status: str | None = None
+    facility_id: int | None = None
+
+
+@dataclass(frozen=True)
+class CasTransitionSpec:
+    """Compare-and-swap transition fields guarding against concurrent proposal updates."""
+
+    proposal_id: int
+    expected_version: int
+    expected_status: str
+    new_status: str
+    decided_by_user_id: int
+    decision_note: str | None
 
 
 class ProposalRepository:
@@ -65,29 +101,20 @@ class ProposalRepository:
         """Fetch a TransferProposal by primary key."""
         return self._db.get(TransferProposal, proposal_id)
 
-    def list_transfers(
-        self,
-        *,
-        scenario_key: str,
-        page: int,
-        page_size: int,
-        status: str | None = None,
-        facility_id: int | None = None,
-        medicine_id: int | None = None,
-    ) -> tuple[list[TransferProposal], int]:
+    def list_transfers(self, query: TransferListQuery) -> tuple[list[TransferProposal], int]:
         """Paginated list of transfer proposals ordered newest-first."""
-        filters: list[Any] = [TransferProposal.scenario_key == scenario_key]
-        if status:
-            filters.append(TransferProposal.status == status)
-        if facility_id is not None:
+        filters: list[Any] = [TransferProposal.scenario_key == query.scenario_key]
+        if query.status:
+            filters.append(TransferProposal.status == query.status)
+        if query.facility_id is not None:
             filters.append(
                 or_(
-                    TransferProposal.from_facility_id == facility_id,
-                    TransferProposal.to_facility_id == facility_id,
+                    TransferProposal.from_facility_id == query.facility_id,
+                    TransferProposal.to_facility_id == query.facility_id,
                 )
             )
-        if medicine_id is not None:
-            filters.append(TransferProposal.medicine_id == medicine_id)
+        if query.medicine_id is not None:
+            filters.append(TransferProposal.medicine_id == query.medicine_id)
         total = int(
             self._db.execute(
                 select(func.count()).select_from(TransferProposal).where(*filters)
@@ -98,37 +125,28 @@ class ProposalRepository:
                 select(TransferProposal)
                 .where(*filters)
                 .order_by(desc(TransferProposal.id))
-                .offset((page - 1) * page_size)
-                .limit(page_size)
+                .offset((query.page - 1) * query.page_size)
+                .limit(query.page_size)
             )
             .scalars()
             .all()
         )
         return list(rows), total
 
-    def cas_transition_transfer(
-        self,
-        *,
-        proposal_id: int,
-        expected_version: int,
-        expected_status: str,
-        new_status: str,
-        decided_by_user_id: int,
-        decision_note: str | None,
-    ) -> None:
+    def cas_transition_transfer(self, spec: CasTransitionSpec) -> None:
         """Compare-and-swap transfer state transition guarding against concurrent races."""
         stmt = (
             update(TransferProposal)
             .where(
-                TransferProposal.id == proposal_id,
-                TransferProposal.version == expected_version,
-                TransferProposal.status == expected_status,
+                TransferProposal.id == spec.proposal_id,
+                TransferProposal.version == spec.expected_version,
+                TransferProposal.status == spec.expected_status,
             )
             .values(
-                status=new_status,
-                decided_by_user_id=decided_by_user_id,
-                decision_note=decision_note,
-                version=expected_version + 1,
+                status=spec.new_status,
+                decided_by_user_id=spec.decided_by_user_id,
+                decision_note=spec.decision_note,
+                version=spec.expected_version + 1,
                 updated_at_utc=datetime.now(UTC),
             )
         )
@@ -192,63 +210,50 @@ class ProposalRepository:
         return self._db.get(ProcurementProposal, proposal_id)
 
     def list_procurements(
-        self,
-        *,
-        scenario_key: str,
-        page: int,
-        page_size: int,
-        status: str | None = None,
-        facility_id: int | None = None,
+        self, query: ProcurementListQuery
     ) -> tuple[list[ProcurementProposal], int]:
         """Paginated list of procurement proposals ordered newest-first."""
-        stmt = select(ProcurementProposal).where(ProcurementProposal.scenario_key == scenario_key)
+        stmt = select(ProcurementProposal).where(
+            ProcurementProposal.scenario_key == query.scenario_key
+        )
         count_stmt = (
             select(func.count())
             .select_from(ProcurementProposal)
-            .where(ProcurementProposal.scenario_key == scenario_key)
+            .where(ProcurementProposal.scenario_key == query.scenario_key)
         )
-        if status:
-            stmt = stmt.where(ProcurementProposal.status == status)
-            count_stmt = count_stmt.where(ProcurementProposal.status == status)
-        if facility_id is not None:
-            stmt = stmt.where(ProcurementProposal.facility_id == facility_id)
-            count_stmt = count_stmt.where(ProcurementProposal.facility_id == facility_id)
+        if query.status:
+            stmt = stmt.where(ProcurementProposal.status == query.status)
+            count_stmt = count_stmt.where(ProcurementProposal.status == query.status)
+        if query.facility_id is not None:
+            stmt = stmt.where(ProcurementProposal.facility_id == query.facility_id)
+            count_stmt = count_stmt.where(ProcurementProposal.facility_id == query.facility_id)
 
         total = int(self._db.execute(count_stmt).scalar_one())
         rows = (
             self._db.execute(
                 stmt.order_by(desc(ProcurementProposal.id))
-                .offset((page - 1) * page_size)
-                .limit(page_size)
+                .offset((query.page - 1) * query.page_size)
+                .limit(query.page_size)
             )
             .scalars()
             .all()
         )
         return list(rows), total
 
-    def cas_transition_procurement(
-        self,
-        *,
-        proposal_id: int,
-        expected_version: int,
-        expected_status: str,
-        new_status: str,
-        decided_by_user_id: int,
-        decision_note: str | None,
-    ) -> None:
+    def cas_transition_procurement(self, spec: CasTransitionSpec) -> None:
         """Compare-and-swap procurement state transition with optimistic lock."""
         stmt = (
             update(ProcurementProposal)
             .where(
-                ProcurementProposal.id == proposal_id,
-                ProcurementProposal.version == expected_version,
-                ProcurementProposal.status == expected_status,
+                ProcurementProposal.id == spec.proposal_id,
+                ProcurementProposal.version == spec.expected_version,
+                ProcurementProposal.status == spec.expected_status,
             )
             .values(
-                status=new_status,
-                decided_by_user_id=decided_by_user_id,
-                decision_note=decision_note,
-                version=expected_version + 1,
+                status=spec.new_status,
+                decided_by_user_id=spec.decided_by_user_id,
+                decision_note=spec.decision_note,
+                version=spec.expected_version + 1,
                 updated_at_utc=datetime.now(UTC),
             )
         )

@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from app.domain.config import DomainConfig
-from app.domain.explainer import build_stockout_evidence
+from app.domain.explainer import StockoutEvidenceInput, build_stockout_evidence
 from app.domain.types import (
     BatchExpiryResult,
     EvidenceBundle,
@@ -74,74 +74,88 @@ class DashboardKpis:
     risk_counts: dict[str, int]
 
 
-def _build_pair_insight(
-    fac: FacilityInput,
-    med: MedicineInput,
-    fc: ForecastResult,
-    risk: StockoutRiskResult,
-    lt: LeadTimeInput,
-    exp_units: int,
-    actions: list[RankedAction],
-    config: DomainConfig,
-) -> DecisionInsight:
+@dataclass(frozen=True)
+class RankedInsightsInput:
+    """Inputs for assembling and ranking explainable decision insights."""
+
+    pairs: list[tuple[int, int]]
+    fac_map: dict[int, FacilityInput]
+    med_map: dict[int, MedicineInput]
+    forecasts: dict[tuple[int, int], ForecastResult]
+    stockout_risks: dict[tuple[int, int], StockoutRiskResult]
+    lead_times: dict[tuple[int, int], LeadTimeInput]
+    expiry_units_by_pair: dict[tuple[int, int], int]
+    transfer_candidates: list[TransferCandidate]
+    procurement_recs: list[ProcurementRecommendation]
+    config: DomainConfig
+
+
+@dataclass(frozen=True)
+class _PairInsightInput:
+    fac: FacilityInput
+    med: MedicineInput
+    fc: ForecastResult
+    risk: StockoutRiskResult
+    lt: LeadTimeInput
+    exp_units: int
+    actions: list[RankedAction]
+    config: DomainConfig
+
+
+def _build_pair_insight(inp: _PairInsightInput) -> DecisionInsight:
     evidence = build_stockout_evidence(
-        facility=fac,
-        medicine=med,
-        forecast=fc,
-        lead_time=lt,
-        risk=risk,
-        expiry_units_at_risk=exp_units,
-        ranked_actions=tuple(actions),
-        config=config,
+        StockoutEvidenceInput(
+            facility=inp.fac,
+            medicine=inp.med,
+            forecast=inp.fc,
+            lead_time=inp.lt,
+            risk=inp.risk,
+            expiry_units_at_risk=inp.exp_units,
+            ranked_actions=tuple(inp.actions),
+            config=inp.config,
+        )
     )
     score = (
-        _PRIORITY_WEIGHTS[risk.risk_level]
-        + (risk.stockout_probability or 0.0) * 20.0
-        + min(25.0, exp_units * 0.2)
+        _PRIORITY_WEIGHTS[inp.risk.risk_level]
+        + (inp.risk.stockout_probability or 0.0) * 20.0
+        + min(25.0, inp.exp_units * 0.2)
     )
     return DecisionInsight(
-        fac.id, med.id, fac.name, med.generic_name, risk.risk_level, round(score, 2), evidence
+        inp.fac.id,
+        inp.med.id,
+        inp.fac.name,
+        inp.med.generic_name,
+        inp.risk.risk_level,
+        round(score, 2),
+        evidence,
     )
 
 
-def build_ranked_insights(
-    *,
-    pairs: list[tuple[int, int]],
-    fac_map: dict[int, FacilityInput],
-    med_map: dict[int, MedicineInput],
-    forecasts: dict[tuple[int, int], ForecastResult],
-    stockout_risks: dict[tuple[int, int], StockoutRiskResult],
-    lead_times: dict[tuple[int, int], LeadTimeInput],
-    expiry_units_by_pair: dict[tuple[int, int], int],
-    transfer_candidates: list[TransferCandidate],
-    procurement_recs: list[ProcurementRecommendation],
-    config: DomainConfig,
-) -> list[DecisionInsight]:
+def build_ranked_insights(inp: RankedInsightsInput) -> list[DecisionInsight]:
     """Assemble and rank explainable decision insights by risk urgency and expiry impact."""
     transfers_for_rec: dict[tuple[int, int], list[TransferCandidate]] = defaultdict(list)
-    for tc in transfer_candidates:
+    for tc in inp.transfer_candidates:
         transfers_for_rec[(tc.to_facility_id, tc.medicine_id)].append(tc)
-    proc_by_pair = {(p.facility_id, p.medicine_id): p for p in procurement_recs}
+    proc_by_pair = {(p.facility_id, p.medicine_id): p for p in inp.procurement_recs}
     insights: list[DecisionInsight] = []
-    for pair in pairs:
+    for pair in inp.pairs:
         fid, mid = pair
-        risk = stockout_risks[pair]
-        exp_units = expiry_units_by_pair.get(pair, 0)
+        risk = inp.stockout_risks[pair]
+        exp_units = inp.expiry_units_by_pair.get(pair, 0)
         if risk.risk_level == RiskLevel.LOW and exp_units == 0 and pair not in proc_by_pair:
             continue
         actions = _collect_ranked_actions(transfers_for_rec.get(pair, []), proc_by_pair.get(pair))
-        insights.append(
-            _build_pair_insight(
-                fac_map[fid],
-                med_map[mid],
-                forecasts[pair],
-                risk,
-                lead_times[pair],
-                exp_units,
-                actions,
-                config,
-            )
+        pair_inp = _PairInsightInput(
+            fac=inp.fac_map[fid],
+            med=inp.med_map[mid],
+            fc=inp.forecasts[pair],
+            risk=risk,
+            lt=inp.lead_times[pair],
+            exp_units=exp_units,
+            actions=actions,
+            config=inp.config,
         )
+        insights.append(_build_pair_insight(pair_inp))
     insights.sort(key=lambda x: (-x.priority_score, x.facility_id, x.medicine_id))
     return insights
 

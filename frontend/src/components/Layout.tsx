@@ -20,6 +20,26 @@ const NAV_ITEMS = [
   { to: "/audit", label: "Audit Log", roles: ["supply_officer"] },
 ];
 
+function PrimaryNav({ role }: { role: string }) {
+  return (
+    <nav className="primary-nav" aria-label="Primary navigation">
+      <ul className="nav-list">
+        {NAV_ITEMS.filter((item) => item.roles.includes(role)).map((item) => (
+          <li key={item.to}>
+            <NavLink
+              to={item.to}
+              end={item.to === "/"}
+              className={({ isActive }) => (isActive ? "nav-link nav-link-active" : "nav-link")}
+            >
+              {item.label}
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
 export function Layout() {
   const { user, asOfDate, logout } = useAuth();
   const navigate = useNavigate();
@@ -56,25 +76,7 @@ export function Layout() {
         </div>
       </header>
 
-      {user && (
-        <nav className="primary-nav" aria-label="Primary navigation">
-          <ul className="nav-list">
-            {NAV_ITEMS.filter((item) => item.roles.includes(user.role)).map((item) => (
-              <li key={item.to}>
-                <NavLink
-                  to={item.to}
-                  end={item.to === "/"}
-                  className={({ isActive }) =>
-                    isActive ? "nav-link nav-link-active" : "nav-link"
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
-        </nav>
-      )}
+      {user && <PrimaryNav role={user.role} />}
 
       <main id="main-content" className="app-main" tabIndex={-1}>
         <Outlet />

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from sqlalchemy.orm import Session
@@ -10,12 +11,30 @@ from app.core.exceptions import AuthorizationError, ConflictError, NotFoundError
 from app.db.models import ProcurementProposal, User
 from app.domain.config import DEFAULT_DOMAIN_CONFIG
 from app.repositories.inventory_repo import InventoryRepository
-from app.repositories.proposal_repo import ProposalRepository
+from app.repositories.proposal_repo import CasTransitionSpec, ProposalRepository
 from app.schemas.procurement import CreateProcurementProposalRequest, ProcurementProposalResponse
 from app.services.analytics_service import AnalyticsService, CachedAnalysis
 from app.services.audit_service import record_audit_event
-from app.services.redistribution_context import assert_not_self_decision, begin_immediate_write
+from app.services.redistribution_context import (
+    SelfDecisionCheck,
+    assert_not_self_decision,
+    begin_immediate_write,
+)
 from app.services.serializers import serialize_evidence_json, serialize_procurement_proposals
+
+
+@dataclass(frozen=True)
+class _DecisionLoadSpec:
+    proposal_id: int
+    self_action: str
+    self_msg: str
+    verb: str
+
+
+@dataclass(frozen=True)
+class _DecisionAuditSpec:
+    action: str
+    detail: dict[str, object]
 
 
 def _check_procurement_bola(
@@ -112,30 +131,29 @@ def create_procurement_proposal(
 def _load_proposed_procurement(
     db: Session,
     prop_repo: ProposalRepository,
-    proposal_id: int,
     actor: User,
-    self_action: str,
-    self_msg: str,
-    verb: str,
+    spec: _DecisionLoadSpec,
 ) -> ProcurementProposal:
-    proposal = prop_repo.get_procurement(proposal_id)
+    proposal = prop_repo.get_procurement(spec.proposal_id)
     if proposal is None:
         db.rollback()
         raise NotFoundError("Procurement proposal not found.")
     assert_not_self_decision(
         db,
-        proposal_source=proposal.proposal_source,
-        requested_by_user_id=proposal.requested_by_user_id,
-        actor=actor,
-        resource_type="procurement_proposal",
-        proposal_id=proposal_id,
-        action_label=self_action,
-        message=self_msg,
+        actor,
+        SelfDecisionCheck(
+            proposal_source=proposal.proposal_source,
+            requested_by_user_id=proposal.requested_by_user_id,
+            resource_type="procurement_proposal",
+            proposal_id=spec.proposal_id,
+            action_label=spec.self_action,
+            message=spec.self_msg,
+        ),
     )
     if proposal.status != "PROPOSED":
         db.rollback()
         raise ConflictError(
-            f"Procurement proposal cannot be {verb} from status '{proposal.status}'.",
+            f"Procurement proposal cannot be {spec.verb} from status '{proposal.status}'.",
             code="INVALID_PROPOSAL_STATE",
         )
     return proposal
@@ -144,22 +162,20 @@ def _load_proposed_procurement(
 def _commit_procurement_decision(
     db: Session,
     proposal: ProcurementProposal,
-    inv_repo: InventoryRepository,
     analytics: AnalyticsService,
     actor: User,
-    action: str,
-    detail: dict[str, object],
+    audit: _DecisionAuditSpec,
 ) -> ProcurementProposalResponse:
-    inv_repo.bump_data_version(proposal.scenario_key)
+    InventoryRepository(db).bump_data_version(proposal.scenario_key)
     analytics.invalidate(proposal.scenario_key)
     record_audit_event(
         db,
         actor=actor,
-        action=action,
+        action=audit.action,
         resource_type="procurement_proposal",
         resource_id=proposal.id,
         outcome="SUCCESS",
-        detail=detail,
+        detail=audit.detail,
     )
     db.commit()
     db.refresh(proposal)
@@ -175,12 +191,14 @@ def _expire_procurement_if_past_due(
 ) -> None:
     if proposal.expires_on_date < as_of_date:
         prop_repo.cas_transition_procurement(
-            proposal_id=proposal.id,
-            expected_version=proposal.version,
-            expected_status="PROPOSED",
-            new_status="EXPIRED",
-            decided_by_user_id=actor.id,
-            decision_note="Automatically expired past expires_on_date.",
+            CasTransitionSpec(
+                proposal_id=proposal.id,
+                expected_version=proposal.version,
+                expected_status="PROPOSED",
+                new_status="EXPIRED",
+                decided_by_user_id=actor.id,
+                decision_note="Automatically expired past expires_on_date.",
+            )
         )
         db.commit()
         raise ConflictError("Procurement proposal has expired.", code="PROPOSAL_EXPIRED")
@@ -210,35 +228,28 @@ def approve_procurement_proposal(
     """Approve a procurement proposal (supply_officer only, non-self-approval, optimistic lock)."""
     begin_immediate_write(db)
     prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
-    proposal = _load_proposed_procurement(
-        db,
-        prop_repo,
+    spec = _DecisionLoadSpec(
         proposal_id,
-        actor,
         "SELF_APPROVAL_DENIED",
         "Self-approval of human-created procurement proposals is forbidden.",
         "approved",
     )
+    proposal = _load_proposed_procurement(db, prop_repo, actor, spec)
     meta = inv_repo.get_metadata(proposal.scenario_key)
     _expire_procurement_if_past_due(db, proposal, prop_repo, meta.as_of_date, actor)
     prop_repo.cas_transition_procurement(
-        proposal_id=proposal.id,
-        expected_version=proposal.version,
-        expected_status="PROPOSED",
-        new_status="APPROVED",
-        decided_by_user_id=actor.id,
-        decision_note=decision_note or "Approved by supply officer.",
+        CasTransitionSpec(
+            proposal_id=proposal.id,
+            expected_version=proposal.version,
+            expected_status="PROPOSED",
+            new_status="APPROVED",
+            decided_by_user_id=actor.id,
+            decision_note=decision_note or "Approved by supply officer.",
+        )
     )
     _apply_approved_on_order(inv_repo, proposal, meta.as_of_date)
-    return _commit_procurement_decision(
-        db,
-        proposal,
-        inv_repo,
-        analytics,
-        actor,
-        "PROCUREMENT_APPROVED",
-        {"quantity": proposal.recommended_quantity},
-    )
+    audit = _DecisionAuditSpec("PROCUREMENT_APPROVED", {"quantity": proposal.recommended_quantity})
+    return _commit_procurement_decision(db, proposal, analytics, actor, audit)
 
 
 def reject_procurement_proposal(
@@ -251,24 +262,23 @@ def reject_procurement_proposal(
 ) -> ProcurementProposalResponse:
     """Reject a procurement proposal with mandatory note and non-self-approval check."""
     begin_immediate_write(db)
-    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
-    proposal = _load_proposed_procurement(
-        db,
-        prop_repo,
+    prop_repo = ProposalRepository(db)
+    spec = _DecisionLoadSpec(
         proposal_id,
-        actor,
         "SELF_DECISION_DENIED",
         "Cannot reject your own human-created proposal.",
         "rejected",
     )
+    proposal = _load_proposed_procurement(db, prop_repo, actor, spec)
     prop_repo.cas_transition_procurement(
-        proposal_id=proposal.id,
-        expected_version=proposal.version,
-        expected_status="PROPOSED",
-        new_status="REJECTED",
-        decided_by_user_id=actor.id,
-        decision_note=decision_note,
+        CasTransitionSpec(
+            proposal_id=proposal.id,
+            expected_version=proposal.version,
+            expected_status="PROPOSED",
+            new_status="REJECTED",
+            decided_by_user_id=actor.id,
+            decision_note=decision_note,
+        )
     )
-    return _commit_procurement_decision(
-        db, proposal, inv_repo, analytics, actor, "PROCUREMENT_REJECTED", {"note": decision_note}
-    )
+    audit = _DecisionAuditSpec("PROCUREMENT_REJECTED", {"note": decision_note})
+    return _commit_procurement_decision(db, proposal, analytics, actor, audit)

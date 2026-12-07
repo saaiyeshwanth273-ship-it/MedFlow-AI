@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from numpy.typing import NDArray
 
 from app.domain.config import DomainConfig
 from app.domain.types import ConfidenceLevel, ForecastMethod, ForecastResult
 from app.domain.validation import PreparedSeries
+
+
+@dataclass(frozen=True)
+class PathResultInput:
+    """Inputs for summarizing bootstrap demand paths into a ForecastResult."""
+
+    prep: PreparedSeries
+    method: ForecastMethod
+    point_forecast: NDArray[np.float64]
+    residuals: NDArray[np.float64]
+    paths: NDArray[np.float64]
+    extra_flags: tuple[str, ...] = ()
 
 
 def compute_trend_pct(values: NDArray[np.float64]) -> float:
@@ -74,39 +88,31 @@ def bootstrap_from_residuals(
     return np.maximum(0.0, point_forecast[None, :] + centered[idx])
 
 
-def build_result_from_paths(
-    *,
-    prep: PreparedSeries,
-    method: ForecastMethod,
-    point_forecast: NDArray[np.float64],
-    residuals: NDArray[np.float64],
-    paths: NDArray[np.float64],
-    extra_flags: tuple[str, ...] = (),
-) -> ForecastResult:
+def build_result_from_paths(inp: PathResultInput) -> ForecastResult:
     """Summarize bootstrap demand trajectories into P10/P50/P90 quantiles & diagnostics."""
-    p10 = np.percentile(paths, 10, axis=0)
-    p50 = np.percentile(paths, 50, axis=0)
-    p90 = np.percentile(paths, 90, axis=0)
-    mean_demand = float(np.mean(point_forecast))
-    res_std = float(np.std(residuals, ddof=1)) if residuals.size > 1 else 0.0
-    flags = tuple(dict.fromkeys((*prep.flags, *extra_flags)))
-    confidence = derive_confidence(prep, res_std, mean_demand, method)
+    p10 = np.percentile(inp.paths, 10, axis=0)
+    p50 = np.percentile(inp.paths, 50, axis=0)
+    p90 = np.percentile(inp.paths, 90, axis=0)
+    mean_demand = float(np.mean(inp.point_forecast))
+    res_std = float(np.std(inp.residuals, ddof=1)) if inp.residuals.size > 1 else 0.0
+    flags = tuple(dict.fromkeys((*inp.prep.flags, *inp.extra_flags)))
+    confidence = derive_confidence(inp.prep, res_std, mean_demand, inp.method)
     return ForecastResult(
-        facility_id=prep.facility_id,
-        medicine_id=prep.medicine_id,
-        method=method,
-        horizon_days=int(point_forecast.size),
+        facility_id=inp.prep.facility_id,
+        medicine_id=inp.prep.medicine_id,
+        method=inp.method,
+        horizon_days=int(inp.point_forecast.size),
         daily_p10=tuple(round(float(x), 4) for x in p10),
         daily_p50=tuple(round(float(x), 4) for x in p50),
         daily_p90=tuple(round(float(x), 4) for x in p90),
         mean_daily_demand=round(mean_demand, 4),
         daily_residual_std=round(res_std, 4),
-        demand_trend_pct=compute_trend_pct(prep.imputed_values),
-        observed_days=prep.observed_days,
-        missing_days=prep.missing_days,
+        demand_trend_pct=compute_trend_pct(inp.prep.imputed_values),
+        observed_days=inp.prep.observed_days,
+        missing_days=inp.prep.missing_days,
         confidence=confidence,
         data_quality_flags=flags,
-        bootstrap_paths=tuple(tuple(float(v) for v in row) for row in paths),
+        bootstrap_paths=tuple(tuple(float(v) for v in row) for row in inp.paths),
     )
 
 
@@ -142,11 +148,13 @@ def forecast_croston_sba(
     )
     paths = np.maximum(0.0, observed[sample_idx] * scale)
     return build_result_from_paths(
-        prep=prep,
-        method=ForecastMethod.CROSTON_SBA,
-        point_forecast=point_forecast,
-        residuals=residuals,
-        paths=paths,
+        PathResultInput(
+            prep=prep,
+            method=ForecastMethod.CROSTON_SBA,
+            point_forecast=point_forecast,
+            residuals=residuals,
+            paths=paths,
+        )
     )
 
 
@@ -166,10 +174,12 @@ def forecast_ewma(
     residuals = vals - fitted
     paths = bootstrap_from_residuals(point_forecast, residuals, rng, config.bootstrap_samples)
     return build_result_from_paths(
-        prep=prep,
-        method=ForecastMethod.EWMA,
-        point_forecast=point_forecast,
-        residuals=residuals,
-        paths=paths,
-        extra_flags=("SHORT_HISTORY_EWMA",),
+        PathResultInput(
+            prep=prep,
+            method=ForecastMethod.EWMA,
+            point_forecast=point_forecast,
+            residuals=residuals,
+            paths=paths,
+            extra_flags=("SHORT_HISTORY_EWMA",),
+        )
     )

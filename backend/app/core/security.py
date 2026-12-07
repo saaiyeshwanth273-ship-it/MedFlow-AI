@@ -6,7 +6,7 @@ import hmac
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 import jwt
 from argon2 import PasswordHasher, Type
@@ -43,6 +43,29 @@ class TokenClaims:
     jti: str
 
 
+@dataclass(frozen=True)
+class AccessTokenRequest:
+    """Subject identity and runtime settings for issuing an HS256 JWT."""
+
+    user_id: int
+    username: str
+    role: str
+    facility_id: int | None
+    token_version: int
+    settings: Settings
+
+
+class AccessTokenKwargs(TypedDict):
+    """Keyword-argument contract for ``create_access_token``."""
+
+    user_id: int
+    username: str
+    role: str
+    facility_id: int | None
+    token_version: int
+    settings: Settings
+
+
 def hash_password(plain_password: str) -> str:
     """Hash a plaintext password using Argon2id."""
     return _HASHER.hash(plain_password)
@@ -58,30 +81,23 @@ def verify_password(plain_password: str, stored_hash: str | None) -> bool:
     return matched and stored_hash is not None
 
 
-def create_access_token(
-    *,
-    user_id: int,
-    username: str,
-    role: str,
-    facility_id: int | None,
-    token_version: int,
-    settings: Settings,
-) -> str:
+def create_access_token(**kwargs: Unpack[AccessTokenKwargs]) -> str:
     """Create a short-lived HS256 JWT bound to issuer, audience, and token_version."""
+    req = AccessTokenRequest(**kwargs)
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
-        "sub": str(user_id),
-        "usr": username,
-        "role": role,
-        "fid": facility_id,
-        "tv": token_version,
+        "sub": str(req.user_id),
+        "usr": req.username,
+        "role": req.role,
+        "fid": req.facility_id,
+        "tv": req.token_version,
         "jti": secrets.token_urlsafe(16),
-        "iss": settings.jwt_issuer,
-        "aud": settings.jwt_audience,
+        "iss": req.settings.jwt_issuer,
+        "aud": req.settings.jwt_audience,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=settings.jwt_access_ttl_minutes)).timestamp()),
+        "exp": int((now + timedelta(minutes=req.settings.jwt_access_ttl_minutes)).timestamp()),
     }
-    return jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
+    return jwt.encode(payload, req.settings.jwt_secret_key, algorithm="HS256")
 
 
 def decode_access_token(token: str, settings: Settings) -> TokenClaims:

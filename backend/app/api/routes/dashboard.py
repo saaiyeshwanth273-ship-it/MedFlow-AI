@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_container, get_current_user, get_db
+from app.api.query_params import AuthedRequestDeps, CatalogPageParams
 from app.db.models import User
 from app.domain.types import RiskLevel
 from app.schemas.analytics import DashboardResponse, FacilityResponse, MedicineResponse
@@ -66,18 +69,14 @@ def get_dashboard(
 
 @router.get("/facilities", response_model=PaginatedResponse[FacilityResponse])
 def list_facilities(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[CatalogPageParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[FacilityResponse]:
     """Return paginated fictional facility list for a scenario."""
-    analysis = get_container(request).analytics.get_analysis(db, scenario)
+    analysis = ctx.container.analytics.get_analysis(ctx.db, params.scenario)
     facs = analysis.loaded.facilities
-    start = (page - 1) * page_size
-    chunk = facs[start : start + page_size]
+    start = (params.page - 1) * params.page_size
+    chunk = facs[start : start + params.page_size]
     return PaginatedResponse(
         items=[
             FacilityResponse(
@@ -94,25 +93,21 @@ def list_facilities(
             for f in chunk
         ],
         total=len(facs),
-        page=page,
-        page_size=page_size,
+        page=params.page,
+        page_size=params.page_size,
     )
 
 
 @router.get("/medicines", response_model=PaginatedResponse[MedicineResponse])
 def list_medicines(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=50, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[CatalogPageParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[MedicineResponse]:
     """Return paginated essential generic medicine catalog for a scenario."""
-    analysis = get_container(request).analytics.get_analysis(db, scenario)
+    analysis = ctx.container.analytics.get_analysis(ctx.db, params.scenario)
     meds = analysis.loaded.medicines
-    start = (page - 1) * page_size
-    chunk = meds[start : start + page_size]
+    start = (params.page - 1) * params.page_size
+    chunk = meds[start : start + params.page_size]
     return PaginatedResponse(
         items=[
             MedicineResponse(
@@ -130,6 +125,6 @@ def list_medicines(
             for m in chunk
         ],
         total=len(meds),
-        page=page,
-        page_size=page_size,
+        page=params.page,
+        page_size=params.page_size,
     )

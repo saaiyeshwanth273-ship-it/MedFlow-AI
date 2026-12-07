@@ -3,12 +3,37 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import TypedDict, Unpack
 
 import numpy as np
 
 from app.domain.config import DEFAULT_DOMAIN_CONFIG, DomainConfig
 from app.domain.types import BatchInput, Criticality, LeadTimeInput, RiskLevel
+
+
+@dataclass(frozen=True)
+class ReceiverConsumabilityInput:
+    """Inputs for simulating receiver consumption of an incoming batch before its expiry."""
+
+    existing_batches: list[BatchInput]
+    incoming_expiry_date: date
+    incoming_qty: int
+    arrival_date: date
+    daily_p50: tuple[float, ...]
+    as_of_date: date
+
+
+class ReceiverConsumabilityKwargs(TypedDict):
+    """Keyword-argument contract for ``simulate_receiver_consumable_before_expiry``."""
+
+    existing_batches: list[BatchInput]
+    incoming_expiry_date: date
+    incoming_qty: int
+    arrival_date: date
+    daily_p50: tuple[float, ...]
+    as_of_date: date
 
 
 def compute_safety_stock(
@@ -81,38 +106,37 @@ def _consume_slots_for_day(
     return updated, consumed_incoming
 
 
-def simulate_receiver_consumable_before_expiry(
-    *,
-    existing_batches: list[BatchInput],
-    incoming_expiry_date: date,
-    incoming_qty: int,
-    arrival_date: date,
-    daily_p50: tuple[float, ...],
-    as_of_date: date,
-) -> int:
+def simulate_receiver_consumable_for_input(req: ReceiverConsumabilityInput) -> int:
     """Compute how many units of an incoming batch the receiver consumes before its expiry."""
-    if incoming_qty <= 0 or incoming_expiry_date <= arrival_date:
+    if req.incoming_qty <= 0 or req.incoming_expiry_date <= req.arrival_date:
         return 0
-    arrival_day = max(0, (arrival_date - as_of_date).days)
-    expiry_day = (incoming_expiry_date - as_of_date).days
+    arrival_day = max(0, (req.arrival_date - req.as_of_date).days)
+    expiry_day = (req.incoming_expiry_date - req.as_of_date).days
     if expiry_day <= arrival_day:
         return 0
-    usable_existing, _ = usable_batches_fefo(existing_batches, as_of_date)
+    usable_existing, _ = usable_batches_fefo(req.existing_batches, req.as_of_date)
     slots: list[tuple[int, float, bool]] = [
-        ((b.expiry_date - as_of_date).days, float(b.available_quantity), False)
+        ((b.expiry_date - req.as_of_date).days, float(b.available_quantity), False)
         for b in usable_existing
     ]
-    tail_rate = float(np.mean(daily_p50[-7:])) if daily_p50 else 0.0
+    tail_rate = float(np.mean(req.daily_p50[-7:])) if req.daily_p50 else 0.0
     consumed_incoming, inserted = 0.0, False
     for day in range(1, expiry_day + 1):
         if not inserted and day > arrival_day:
-            slots.append((expiry_day, float(incoming_qty), True))
+            slots.append((expiry_day, float(req.incoming_qty), True))
             slots.sort(key=lambda s: (s[0], 1 if s[2] else 0))
             inserted = True
-        need = daily_p50[day - 1] if day <= len(daily_p50) else tail_rate
+        need = req.daily_p50[day - 1] if day <= len(req.daily_p50) else tail_rate
         slots, inc_taken = _consume_slots_for_day(slots, day, need)
         consumed_incoming += inc_taken
-    return min(incoming_qty, int(math.floor(consumed_incoming + 1e-6)))
+    return min(req.incoming_qty, int(math.floor(consumed_incoming + 1e-6)))
+
+
+def simulate_receiver_consumable_before_expiry(
+    **kwargs: Unpack[ReceiverConsumabilityKwargs],
+) -> int:
+    """Compute how many units of an incoming batch the receiver consumes before its expiry."""
+    return simulate_receiver_consumable_for_input(ReceiverConsumabilityInput(**kwargs))
 
 
 def add_days(base_date: date, days: int) -> date:

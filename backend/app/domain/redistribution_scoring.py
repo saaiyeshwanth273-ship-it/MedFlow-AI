@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from app.domain.config import DomainConfig
-from app.domain.depletion import simulate_receiver_consumable_before_expiry
+from app.domain.depletion import (
+    ReceiverConsumabilityInput,
+    simulate_receiver_consumable_for_input,
+)
 from app.domain.redistribution_constraints import (
     TransferCheckContext,
     compute_donor_surplus,
@@ -53,6 +56,37 @@ class NetworkContext:
     config: DomainConfig
 
 
+@dataclass(frozen=True)
+class ReceiverTarget:
+    """Receiver facility-medicine deficit target being matched."""
+
+    rec_fid: int
+    med_id: int
+    deficit: int
+    rec_risk: StockoutRiskResult
+
+
+@dataclass(frozen=True)
+class DonorBatchCandidate:
+    """Candidate donor batch paired with precomputed road distance and transit time."""
+
+    donor_fid: int
+    batch: BatchInput
+    dist_info: tuple[float, float]
+
+
+@dataclass(frozen=True)
+class ScoredBatch:
+    """Feasible donor batch transfer candidate ranked by multi-factor score."""
+
+    donor_fid: int
+    batch: BatchInput
+    qty: int
+    dist_km: float
+    transit_h: float
+    score: float
+
+
 def init_allocation_state(net: NetworkContext) -> AllocationState:
     """Initialize residual batch, surplus, vehicle, and storage capacities."""
     batch_rem = {
@@ -84,30 +118,27 @@ def init_allocation_state(net: NetworkContext) -> AllocationState:
 def make_check_context(
     net: NetworkContext,
     state: AllocationState,
-    donor_fid: int,
-    rec_fid: int,
-    med_id: int,
-    batch: BatchInput,
-    rec_risk: StockoutRiskResult,
-    dist_info: tuple[float, float],
+    target: ReceiverTarget,
+    cand: DonorBatchCandidate,
     qty: int,
 ) -> TransferCheckContext:
     """Construct a TransferCheckContext from current mutable allocation state."""
+    donor_fid, rec_fid, med_id = cand.donor_fid, target.rec_fid, target.med_id
     return TransferCheckContext(
         donor=net.facilities[donor_fid],
         receiver=net.facilities[rec_fid],
         medicine=net.medicines[med_id],
-        donor_batch=batch,
-        donor_batch_available_qty=state.batch_rem[batch.id],
+        donor_batch=cand.batch,
+        donor_batch_available_qty=state.batch_rem[cand.batch.id],
         donor_usable_stock=state.pair_usable_rem[(donor_fid, med_id)],
         donor_safety_stock=net.risks[(donor_fid, med_id)].safety_stock,
         donor_remaining_vehicle_capacity=state.vehicle_rem[donor_fid],
         receiver_existing_batches=state.sim_batches[(rec_fid, med_id)],
         receiver_total_storage_used=state.storage_used[rec_fid],
         receiver_forecast=net.forecasts[(rec_fid, med_id)],
-        receiver_risk=rec_risk,
-        distance_km=dist_info[0],
-        transit_hours=dist_info[1],
+        receiver_risk=target.rec_risk,
+        distance_km=cand.dist_info[0],
+        transit_hours=cand.dist_info[1],
         quantity=qty,
         as_of_date=net.as_of_date,
     )
@@ -116,13 +147,10 @@ def make_check_context(
 def _max_feasible_qty(
     net: NetworkContext,
     state: AllocationState,
-    donor_fid: int,
-    rec_fid: int,
-    med_id: int,
-    batch: BatchInput,
-    deficit: int,
-    transit_h: float,
+    target: ReceiverTarget,
+    cand: DonorBatchCandidate,
 ) -> int:
+    donor_fid, rec_fid, med_id, batch = cand.donor_fid, target.rec_fid, target.med_id, cand.batch
     b_avail = state.batch_rem.get(batch.id, 0)
     if b_avail <= 0 or batch.expiry_date <= net.as_of_date:
         return 0
@@ -133,17 +161,21 @@ def _max_feasible_qty(
         )
     )
     max_store = max(0, net.facilities[rec_fid].storage_capacity_units - state.storage_used[rec_fid])
-    upper = min(deficit, b_avail, surplus, state.vehicle_rem[donor_fid], max_safety, max_store)
+    upper = min(
+        target.deficit, b_avail, surplus, state.vehicle_rem[donor_fid], max_safety, max_store
+    )
     if upper <= 0:
         return 0
-    offset = max(1, int(math.ceil(transit_h / 24.0 + net.config.dispatch_buffer_days)))
-    consumable = simulate_receiver_consumable_before_expiry(
-        existing_batches=state.sim_batches[(rec_fid, med_id)],
-        incoming_expiry_date=batch.expiry_date,
-        incoming_qty=upper,
-        arrival_date=net.as_of_date + timedelta(days=offset),
-        daily_p50=net.forecasts[(rec_fid, med_id)].daily_p50,
-        as_of_date=net.as_of_date,
+    offset = max(1, int(math.ceil(cand.dist_info[1] / 24.0 + net.config.dispatch_buffer_days)))
+    consumable = simulate_receiver_consumable_for_input(
+        ReceiverConsumabilityInput(
+            existing_batches=state.sim_batches[(rec_fid, med_id)],
+            incoming_expiry_date=batch.expiry_date,
+            incoming_qty=upper,
+            arrival_date=net.as_of_date + timedelta(days=offset),
+            daily_p50=net.forecasts[(rec_fid, med_id)].daily_p50,
+            as_of_date=net.as_of_date,
+        )
     )
     return min(upper, consumable)
 
@@ -151,61 +183,53 @@ def _max_feasible_qty(
 def _evaluate_batch_score(
     net: NetworkContext,
     state: AllocationState,
-    donor_fid: int,
-    rec_fid: int,
-    med_id: int,
-    batch: BatchInput,
-    deficit: int,
-    rec_risk: StockoutRiskResult,
-    dist_info: tuple[float, float],
-) -> tuple[int, BatchInput, int, float, float, float] | None:
-    qty = _max_feasible_qty(net, state, donor_fid, rec_fid, med_id, batch, deficit, dist_info[1])
+    target: ReceiverTarget,
+    cand: DonorBatchCandidate,
+) -> ScoredBatch | None:
+    qty = _max_feasible_qty(net, state, target, cand)
     if qty <= 0:
         return None
-    ctx = make_check_context(
-        net, state, donor_fid, rec_fid, med_id, batch, rec_risk, dist_info, qty
-    )
+    ctx = make_check_context(net, state, target, cand, qty)
     if validate_transfer_constraints(ctx, net.config):
         return None
-    b_exp = net.expiry_by_batch.get(batch.id)
+    b_exp = net.expiry_by_batch.get(cand.batch.id)
     exp_ratio = min(1.0, (b_exp.units_at_risk / qty) if b_exp else 0.0)
-    cov_ratio = min(1.0, qty / max(1, deficit))
+    cov_ratio = min(1.0, qty / max(1, target.deficit))
     cfg = net.config
     score = (
         cfg.score_weight_expiry * exp_ratio
         + cfg.score_weight_risk * cov_ratio
-        - cfg.score_weight_distance * (dist_info[0] / max(1.0, cfg.max_transfer_distance_km))
+        - cfg.score_weight_distance * (cand.dist_info[0] / max(1.0, cfg.max_transfer_distance_km))
     )
-    return (donor_fid, batch, qty, dist_info[0], dist_info[1], score)
+    return ScoredBatch(
+        cand.donor_fid, cand.batch, qty, cand.dist_info[0], cand.dist_info[1], score
+    )
 
 
 def rank_donor_batches(
     net: NetworkContext,
     state: AllocationState,
-    rec_fid: int,
-    med_id: int,
-    deficit: int,
-    rec_risk: StockoutRiskResult,
-) -> list[tuple[int, BatchInput, int, float, float, float]]:
+    target: ReceiverTarget,
+) -> list[ScoredBatch]:
     """Score and rank all feasible FEFO donor batches for a deficit receiver."""
-    cands: list[tuple[int, BatchInput, int, float, float, float]] = []
+    cands: list[ScoredBatch] = []
     for donor_fid in net.facilities:
-        dist_info = net.distances.get((donor_fid, rec_fid))
+        dist_info = net.distances.get((donor_fid, target.rec_fid))
         if (
-            donor_fid == rec_fid
+            donor_fid == target.rec_fid
             or dist_info is None
-            or state.donor_surplus_rem.get((donor_fid, med_id), 0) <= 0
+            or state.donor_surplus_rem.get((donor_fid, target.med_id), 0) <= 0
             or state.vehicle_rem.get(donor_fid, 0) <= 0
         ):
             continue
         batches = sorted(
-            net.batches_by_pair.get((donor_fid, med_id), []), key=lambda b: (b.expiry_date, b.id)
+            net.batches_by_pair.get((donor_fid, target.med_id), []),
+            key=lambda b: (b.expiry_date, b.id),
         )
         for batch in batches:
-            res = _evaluate_batch_score(
-                net, state, donor_fid, rec_fid, med_id, batch, deficit, rec_risk, dist_info
-            )
+            cand = DonorBatchCandidate(donor_fid, batch, dist_info)
+            res = _evaluate_batch_score(net, state, target, cand)
             if res is not None:
                 cands.append(res)
-    cands.sort(key=lambda item: (-item[5], item[3], item[0], item[1].id))
+    cands.sort(key=lambda item: (-item.score, item.dist_km, item.donor_fid, item.batch.id))
     return cands

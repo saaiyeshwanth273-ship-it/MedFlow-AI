@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.db.models import User
 from app.domain.simulator import generate_demo_scenario
-from app.repositories.proposal_repo import ProposalRepository
+from app.repositories.proposal_repo import ProposalRepository, TransferListQuery
 from app.schemas.analytics import StockoutRiskResponse
 from app.schemas.audit import DemoScenarioResponse, DemoScenarioStockRow
 from app.services.analytics_service import AnalyticsService, CachedAnalysis
@@ -60,7 +60,9 @@ def get_demo_scenario_view(db: Session, analytics: AnalyticsService) -> DemoScen
         expiry_to_schema(e, fac_map[e.facility_id], med_map[e.medicine_id])
         for e in snap.expiry_results
     ]
-    proposals, _ = ProposalRepository(db).list_transfers(scenario_key="demo", page=1, page_size=50)
+    proposals, _ = ProposalRepository(db).list_transfers(
+        TransferListQuery(scenario_key="demo", page=1, page_size=50)
+    )
     proc_items = [
         procurement_rec_to_schema(p, fac_map[p.facility_id], med_map[p.medicine_id])
         for p in snap.procurement_recommendations

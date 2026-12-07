@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 
 from sqlalchemy.orm import Session
@@ -9,15 +10,24 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, NotFoundError
 from app.db.models import StockBatch, TransferProposal, User
 from app.repositories.inventory_repo import InventoryRepository
-from app.repositories.proposal_repo import ProposalRepository
+from app.repositories.proposal_repo import CasTransitionSpec, ProposalRepository
 from app.schemas.redistribution import TransferProposalResponse
 from app.services.analytics_service import AnalyticsService
 from app.services.audit_service import record_audit_event
 from app.services.redistribution_context import (
+    ProposalConstraintCheck,
     begin_immediate_write,
     enforce_proposal_live_constraints,
 )
 from app.services.serializers import serialize_transfer_proposals
+
+
+@dataclass(frozen=True)
+class _CompletionContext:
+    proposal: TransferProposal
+    batch_orm: StockBatch
+    received_date: date
+    decision_note: str
 
 
 def _create_delivered_batch(
@@ -39,26 +49,27 @@ def _create_delivered_batch(
 
 def _apply_completion_mutations(
     db: Session,
-    proposal: TransferProposal,
-    batch_orm: StockBatch,
-    received_date: date,
-    decision_note: str,
+    ctx: _CompletionContext,
     actor: User,
-    prop_repo: ProposalRepository,
-    inv_repo: InventoryRepository,
     analytics: AnalyticsService,
 ) -> TransferProposalResponse:
+    prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
+    proposal, batch_orm = ctx.proposal, ctx.batch_orm
     prop_repo.cas_deduct_reserved_batch_units(
         batch_id=batch_orm.id, expected_version=batch_orm.version, qty=proposal.quantity
     )
-    _create_delivered_batch(db, proposal, batch_orm, received_date)
+    _create_delivered_batch(db, proposal, batch_orm, ctx.received_date)
     prop_repo.cas_transition_transfer(
-        proposal_id=proposal.id,
-        expected_version=proposal.version,
-        expected_status="APPROVED",
-        new_status="COMPLETED",
-        decided_by_user_id=actor.id,
-        decision_note=decision_note or proposal.decision_note or "Simulated transfer completed.",
+        CasTransitionSpec(
+            proposal_id=proposal.id,
+            expected_version=proposal.version,
+            expected_status="APPROVED",
+            new_status="COMPLETED",
+            decided_by_user_id=actor.id,
+            decision_note=ctx.decision_note
+            or proposal.decision_note
+            or "Simulated transfer completed.",
+        )
     )
     inv_repo.bump_data_version(proposal.scenario_key)
     analytics.invalidate(proposal.scenario_key)
@@ -108,24 +119,13 @@ def complete_transfer_proposal(
     begin_immediate_write(db)
     prop_repo, inv_repo = ProposalRepository(db), InventoryRepository(db)
     proposal, batch_orm = _load_approved_transfer_and_batch(db, prop_repo, inv_repo, proposal_id)
-    analysis = enforce_proposal_live_constraints(
-        db,
+    check = ProposalConstraintCheck(
         proposal=proposal,
         batch_orm=batch_orm,
-        actor=actor,
-        analytics=analytics,
         already_reserved=True,
         audit_action="TRANSFER_COMPLETION_BLOCKED",
         error_prefix="Completion blocked by live constraint check",
     )
-    return _apply_completion_mutations(
-        db,
-        proposal,
-        batch_orm,
-        analysis.loaded.as_of_date,
-        decision_note,
-        actor,
-        prop_repo,
-        inv_repo,
-        analytics,
-    )
+    analysis = enforce_proposal_live_constraints(db, analytics, actor, check)
+    ctx = _CompletionContext(proposal, batch_orm, analysis.loaded.as_of_date, decision_note)
+    return _apply_completion_mutations(db, ctx, actor, analytics)

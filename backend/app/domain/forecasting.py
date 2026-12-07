@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date
 
 import numpy as np
@@ -10,6 +11,7 @@ from numpy.typing import NDArray
 
 from app.domain.config import DEFAULT_DOMAIN_CONFIG, DomainConfig
 from app.domain.forecast_models import (
+    PathResultInput,
     bootstrap_from_residuals,
     build_result_from_paths,
     forecast_croston_sba,
@@ -31,6 +33,15 @@ _ALPHA_VEC = np.array([g[0] for g in _HW_GRID], dtype=np.float64)[None, :]
 _BETA_VEC = np.array([g[1] for g in _HW_GRID], dtype=np.float64)[None, :]
 _GAMMA_VEC = np.array([g[2] for g in _HW_GRID], dtype=np.float64)[None, :]
 _PHI_VEC = np.array([g[3] for g in _HW_GRID], dtype=np.float64)[None, :]
+
+
+@dataclass(frozen=True)
+class _HwInitState:
+    y_mat: NDArray[np.float64]
+    l_init: NDArray[np.float64]
+    b_init: NDArray[np.float64]
+    s_init: NDArray[np.float64]
+    best_idx: NDArray[np.intp]
 
 
 def forecast_all_series(
@@ -102,16 +113,12 @@ def _forecast_holt_winters_batch(
             _GAMMA_VEC * (y_mat[:, t : t + 1] - new_level) + (1.0 - _GAMMA_VEC) * s_cur
         )
         level, trend = new_level, new_trend
-    best_idx = np.argmin(sse, axis=1)
-    return _project_best_hw(group, y_mat, l_init, b_init, s_init, best_idx, rng, config)
+    hw_state = _HwInitState(y_mat, l_init, b_init, s_init, np.argmin(sse, axis=1))
+    return _project_best_hw(group, hw_state, rng, config)
 
 
 def _refit_selected_hw(
-    y_mat: NDArray[np.float64],
-    l_init: NDArray[np.float64],
-    b_init: NDArray[np.float64],
-    s_init: NDArray[np.float64],
-    best_idx: NDArray[np.intp],
+    hw_state: _HwInitState,
     period: int,
 ) -> tuple[
     NDArray[np.float64],
@@ -120,12 +127,15 @@ def _refit_selected_hw(
     NDArray[np.float64],
     NDArray[np.float64],
 ]:
+    y_mat = hw_state.y_mat
     n_series, t_len = y_mat.shape
-    alpha = np.array([_HW_GRID[int(i)][0] for i in best_idx], dtype=np.float64)
-    beta = np.array([_HW_GRID[int(i)][1] for i in best_idx], dtype=np.float64)
-    gamma = np.array([_HW_GRID[int(i)][2] for i in best_idx], dtype=np.float64)
-    phi = np.array([_HW_GRID[int(i)][3] for i in best_idx], dtype=np.float64)
-    level, trend, season = l_init.copy(), b_init.copy(), s_init.copy()
+    alpha = np.array([_HW_GRID[int(i)][0] for i in hw_state.best_idx], dtype=np.float64)
+    beta = np.array([_HW_GRID[int(i)][1] for i in hw_state.best_idx], dtype=np.float64)
+    gamma = np.array([_HW_GRID[int(i)][2] for i in hw_state.best_idx], dtype=np.float64)
+    phi = np.array([_HW_GRID[int(i)][3] for i in hw_state.best_idx], dtype=np.float64)
+    level = hw_state.l_init.copy()
+    trend = hw_state.b_init.copy()
+    season = hw_state.s_init.copy()
     residuals = np.zeros((n_series, t_len), dtype=np.float64)
     for t in range(t_len):
         s_idx = t % period
@@ -140,19 +150,13 @@ def _refit_selected_hw(
 
 def _project_best_hw(
     group: list[PreparedSeries],
-    y_mat: NDArray[np.float64],
-    l_init: NDArray[np.float64],
-    b_init: NDArray[np.float64],
-    s_init: NDArray[np.float64],
-    best_idx: NDArray[np.intp],
+    hw_state: _HwInitState,
     rng: np.random.Generator,
     config: DomainConfig,
 ) -> list[ForecastResult]:
-    t_len = y_mat.shape[1]
+    t_len = hw_state.y_mat.shape[1]
     m, horizon = config.season_period_days, config.analysis_horizon_days
-    level, trend, season, phi, residuals = _refit_selected_hw(
-        y_mat, l_init, b_init, s_init, best_idx, m
-    )
+    level, trend, season, phi, residuals = _refit_selected_hw(hw_state, m)
     steps = np.arange(1, horizon + 1, dtype=np.float64)[None, :]
     phi_col = phi[:, None]
     damped_sum = phi_col * (1.0 - np.power(phi_col, steps)) / (1.0 - phi_col)
@@ -162,13 +166,15 @@ def _project_best_hw(
     )
     return [
         build_result_from_paths(
-            prep=prep,
-            method=ForecastMethod.HOLT_WINTERS_DAMPED,
-            point_forecast=point_mat[idx],
-            residuals=residuals[idx],
-            paths=bootstrap_from_residuals(
-                point_mat[idx], residuals[idx], rng, config.bootstrap_samples
-            ),
+            PathResultInput(
+                prep=prep,
+                method=ForecastMethod.HOLT_WINTERS_DAMPED,
+                point_forecast=point_mat[idx],
+                residuals=residuals[idx],
+                paths=bootstrap_from_residuals(
+                    point_mat[idx], residuals[idx], rng, config.bootstrap_samples
+                ),
+            )
         )
         for idx, prep in enumerate(group)
     ]

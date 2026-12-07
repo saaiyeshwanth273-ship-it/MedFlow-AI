@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Layout } from "./components/Layout";
@@ -14,6 +14,17 @@ const ProcurementPage = lazy(() => import("./pages/ProcurementPage"));
 const InsightsPage = lazy(() => import("./pages/InsightsPage"));
 const DemoScenarioPage = lazy(() => import("./pages/DemoScenarioPage"));
 const AuditLogPage = lazy(() => import("./pages/AuditLogPage"));
+
+const PROTECTED_ROUTES: Array<{ path: string; Component: ComponentType }> = [
+  { path: "/", Component: DashboardPage },
+  { path: "/stockout", Component: StockoutRiskPage },
+  { path: "/expiry", Component: ExpiryPage },
+  { path: "/redistribution", Component: RedistributionPage },
+  { path: "/procurement", Component: ProcurementPage },
+  { path: "/insights", Component: InsightsPage },
+  { path: "/demo", Component: DemoScenarioPage },
+  { path: "/audit", Component: AuditLogPage },
+];
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -31,74 +42,21 @@ export function App() {
     <ErrorBoundary>
       <Suspense fallback={<StatusBanner kind="info" message="Loading view..." />}>
         <Routes>
-        <Route element={<Layout />}>
-          <Route path="/login" element={<LoginPage />} />
-          <Route
-            path="/"
-            element={
-              <RequireAuth>
-                <DashboardPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/stockout"
-            element={
-              <RequireAuth>
-                <StockoutRiskPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/expiry"
-            element={
-              <RequireAuth>
-                <ExpiryPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/redistribution"
-            element={
-              <RequireAuth>
-                <RedistributionPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/procurement"
-            element={
-              <RequireAuth>
-                <ProcurementPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/insights"
-            element={
-              <RequireAuth>
-                <InsightsPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/demo"
-            element={
-              <RequireAuth>
-                <DemoScenarioPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/audit"
-            element={
-              <RequireAuth>
-                <AuditLogPage />
-              </RequireAuth>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
+          <Route element={<Layout />}>
+            <Route path="/login" element={<LoginPage />} />
+            {PROTECTED_ROUTES.map(({ path, Component }) => (
+              <Route
+                key={path}
+                path={path}
+                element={
+                  <RequireAuth>
+                    <Component />
+                  </RequireAuth>
+                }
+              />
+            ))}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
         </Routes>
       </Suspense>
     </ErrorBoundary>

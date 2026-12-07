@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import get_container, get_current_user, get_db
+from app.api.query_params import AuthedRequestDeps, StockoutQueryParams
 from app.core.exceptions import NotFoundError
-from app.db.models import User
-from app.domain.explainer import build_stockout_evidence
+from app.domain.explainer import StockoutEvidenceInput, build_stockout_evidence
 from app.domain.types import RiskLevel
 from app.schemas.analytics import (
     HistoryPointResponse,
@@ -36,22 +34,19 @@ _RISK_RANK = {
 
 def _filter_stockout_rows(
     analysis: CachedAnalysis,
-    facility_id: int | None,
-    medicine_id: int | None,
-    risk_level: str | None,
-    search: str | None,
+    params: StockoutQueryParams,
 ) -> list[StockoutRiskResponse]:
     loaded, snap = analysis.loaded, analysis.snapshot
     fac_map = {f.id: f for f in loaded.facilities}
     med_map = {m.id: m for m in loaded.medicines}
-    q = search.strip().lower() if search else ""
+    q = params.search.strip().lower() if params.search else ""
     rows: list[StockoutRiskResponse] = []
     for (fid, mid), risk in snap.stockout_risks.items():
-        if (facility_id is not None and fid != facility_id) or (
-            medicine_id is not None and mid != medicine_id
+        if (params.facility_id is not None and fid != params.facility_id) or (
+            params.medicine_id is not None and mid != params.medicine_id
         ):
             continue
-        if risk_level is not None and risk.risk_level.value != risk_level:
+        if params.risk_level is not None and risk.risk_level.value != params.risk_level:
             continue
         fac, med = fac_map[fid], med_map[mid]
         if (
@@ -85,30 +80,19 @@ def _sort_stockout_rows(rows: list[StockoutRiskResponse], sort_by: str, sort_dir
 
 @router.get("", response_model=PaginatedResponse[StockoutRiskResponse])
 def list_stockout_risks(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    facility_id: int | None = Query(default=None, ge=1),
-    medicine_id: int | None = Query(default=None, ge=1),
-    risk_level: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"] | None = Query(
-        default=None
-    ),
-    search: str | None = Query(default=None, max_length=64),
-    sort_by: Literal["risk", "days_to_stockout", "probability", "usable_stock"] = Query(
-        default="risk"
-    ),
-    sort_dir: Literal["asc", "desc"] = Query(default="asc"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[StockoutQueryParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[StockoutRiskResponse]:
     """Return paginated, filterable, sortable stockout predictions."""
-    analysis = get_container(request).analytics.get_analysis(db, scenario)
-    rows = _filter_stockout_rows(analysis, facility_id, medicine_id, risk_level, search)
-    _sort_stockout_rows(rows, sort_by, sort_dir)
-    start = (page - 1) * page_size
+    analysis = ctx.container.analytics.get_analysis(ctx.db, params.scenario)
+    rows = _filter_stockout_rows(analysis, params)
+    _sort_stockout_rows(rows, params.sort_by, params.sort_dir)
+    start = (params.page - 1) * params.page_size
     return PaginatedResponse(
-        items=rows[start : start + page_size], total=len(rows), page=page, page_size=page_size
+        items=rows[start : start + params.page_size],
+        total=len(rows),
+        page=params.page,
+        page_size=params.page_size,
     )
 
 
@@ -156,13 +140,15 @@ def _resolve_pair_evidence(
         match.evidence
         if match is not None
         else build_stockout_evidence(
-            facility=fac,
-            medicine=med,
-            forecast=fc,
-            lead_time=lt,
-            risk=risk,
-            expiry_units_at_risk=exp_u,
-            ranked_actions=(),
+            StockoutEvidenceInput(
+                facility=fac,
+                medicine=med,
+                forecast=fc,
+                lead_time=lt,
+                risk=risk,
+                expiry_units_at_risk=exp_u,
+                ranked_actions=(),
+            )
         )
     )
     return StockoutProjectionResponse(
@@ -178,13 +164,11 @@ def _resolve_pair_evidence(
 def get_stockout_projection(
     facility_id: int,
     medicine_id: int,
-    request: Request,
+    ctx: Annotated[AuthedRequestDeps, Depends()],
     scenario: ScenarioKey = Query(default="main"),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ) -> StockoutProjectionResponse:
     """Return historical demand + unified 60-day P10/P50/P90 forecast & FEFO projection."""
-    analysis = get_container(request).analytics.get_analysis(db, scenario)
+    analysis = ctx.container.analytics.get_analysis(ctx.db, scenario)
     if (facility_id, medicine_id) not in analysis.snapshot.stockout_risks:
         raise NotFoundError("Facility-medicine pair not found in this scenario.")
     return _resolve_pair_evidence(analysis, facility_id, medicine_id)

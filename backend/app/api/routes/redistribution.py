@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
     get_container,
-    get_current_user,
     get_db,
     require_csrf,
     require_planner_or_officer,
-    require_supply_officer,
+)
+from app.api.query_params import (
+    AuthedRequestDeps,
+    OfficerActionDeps,
+    TransferProposalsQueryParams,
 )
 from app.db.models import User
 from app.repositories.inventory_repo import InventoryRepository
-from app.repositories.proposal_repo import ProposalRepository
-from app.schemas.common import PaginatedResponse, ScenarioKey
+from app.repositories.proposal_repo import ProposalRepository, TransferListQuery
+from app.schemas.common import PaginatedResponse
 from app.schemas.redistribution import (
     CreateHumanTransferRequest,
     GenerateProposalsRequest,
@@ -41,36 +44,31 @@ router = APIRouter(prefix="/redistribution", tags=["redistribution"])
 
 @router.get("/proposals", response_model=PaginatedResponse[TransferProposalResponse])
 def list_proposals(
-    request: Request,
-    scenario: ScenarioKey = Query(default="main"),
-    status: Literal["PROPOSED", "APPROVED", "REJECTED", "COMPLETED", "EXPIRED"] | None = Query(
-        default=None
-    ),
-    facility_id: int | None = Query(default=None, ge=1),
-    medicine_id: int | None = Query(default=None, ge=1),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=25, ge=1, le=100),
-    _user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    params: Annotated[TransferProposalsQueryParams, Depends()],
+    ctx: Annotated[AuthedRequestDeps, Depends()],
 ) -> PaginatedResponse[TransferProposalResponse]:
     """Return paginated transfer proposals after sweeping expired proposals against as_of_date."""
-    meta = InventoryRepository(db).get_metadata(scenario)
-    prop_repo = ProposalRepository(db)
-    swept = prop_repo.sweep_expired_transfers(scenario, meta.as_of_date)
+    meta = InventoryRepository(ctx.db).get_metadata(params.scenario)
+    prop_repo = ProposalRepository(ctx.db)
+    swept = prop_repo.sweep_expired_transfers(params.scenario, meta.as_of_date)
     if swept:
-        db.commit()
-        get_container(request).analytics.invalidate(scenario)
+        ctx.db.commit()
+        ctx.container.analytics.invalidate(params.scenario)
 
-    rows, total = prop_repo.list_transfers(
-        scenario_key=scenario,
-        page=page,
-        page_size=page_size,
-        status=status,
-        facility_id=facility_id,
-        medicine_id=medicine_id,
+    query = TransferListQuery(
+        scenario_key=params.scenario,
+        page=params.page,
+        page_size=params.page_size,
+        status=params.status,
+        facility_id=params.facility_id,
+        medicine_id=params.medicine_id,
     )
+    rows, total = prop_repo.list_transfers(query)
     return PaginatedResponse(
-        items=serialize_transfer_proposals(db, rows), total=total, page=page, page_size=page_size
+        items=serialize_transfer_proposals(ctx.db, rows),
+        total=total,
+        page=params.page,
+        page_size=params.page_size,
     )
 
 
@@ -109,18 +107,15 @@ def create_human_proposal(
 def approve_proposal(
     proposal_id: int,
     payload: ProposalDecisionRequest,
-    request: Request,
-    actor: User = Depends(require_supply_officer),
-    _csrf: User = Depends(require_csrf),
-    db: Session = Depends(get_db),
+    ctx: Annotated[OfficerActionDeps, Depends()],
 ) -> TransferProposalResponse:
     """Approve a proposal (supply_officer only, live constraint re-validation & optimistic lock)."""
     return approve_transfer_proposal(
-        db,
+        ctx.db,
         proposal_id=proposal_id,
         decision_note=payload.decision_note,
-        actor=actor,
-        analytics=get_container(request).analytics,
+        actor=ctx.actor,
+        analytics=ctx.container.analytics,
     )
 
 
@@ -128,18 +123,15 @@ def approve_proposal(
 def reject_proposal(
     proposal_id: int,
     payload: RejectDecisionRequest,
-    request: Request,
-    actor: User = Depends(require_supply_officer),
-    _csrf: User = Depends(require_csrf),
-    db: Session = Depends(get_db),
+    ctx: Annotated[OfficerActionDeps, Depends()],
 ) -> TransferProposalResponse:
     """Reject a proposal with mandatory audit reason (supply_officer only)."""
     return reject_transfer_proposal(
-        db,
+        ctx.db,
         proposal_id=proposal_id,
         decision_note=payload.decision_note,
-        actor=actor,
-        analytics=get_container(request).analytics,
+        actor=ctx.actor,
+        analytics=ctx.container.analytics,
     )
 
 
@@ -147,16 +139,13 @@ def reject_proposal(
 def complete_proposal(
     proposal_id: int,
     payload: ProposalDecisionRequest,
-    request: Request,
-    actor: User = Depends(require_supply_officer),
-    _csrf: User = Depends(require_csrf),
-    db: Session = Depends(get_db),
+    ctx: Annotated[OfficerActionDeps, Depends()],
 ) -> TransferProposalResponse:
     """Execute simulated completion after live constraint re-validation (supply_officer only)."""
     return complete_transfer_proposal(
-        db,
+        ctx.db,
         proposal_id=proposal_id,
         decision_note=payload.decision_note,
-        actor=actor,
-        analytics=get_container(request).analytics,
+        actor=ctx.actor,
+        analytics=ctx.container.analytics,
     )

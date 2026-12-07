@@ -1,55 +1,18 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
-import { ApiError } from "../api/client";
+import { useId } from "react";
+import { Navigate } from "react-router-dom";
+import { LoginForm } from "../components/LoginForm";
 import { StatusBanner } from "../components/StatusBanner";
-import { useAuth } from "../context/AuthContext";
-import { useLiveAnnouncer } from "../context/LiveAnnouncerContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { useLoginForm } from "../hooks/useLoginForm";
 
 export default function LoginPage() {
   useDocumentTitle("Sign In");
-  const { user, sessionMessage, clearSessionMessage, login } = useAuth();
-  const { announce } = useLiveAnnouncer();
-  const navigate = useNavigate();
-  const usernameId = useId();
-  const passwordId = useId();
   const errorId = useId();
+  const state = useLoginForm();
 
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (sessionMessage) {
-      announce(sessionMessage);
-    }
-  }, [sessionMessage, announce]);
-
-  if (user) {
+  if (state.user) {
     return <Navigate to="/" replace />;
   }
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!username.trim() || !password) {
-      setErrorMsg("Enter both username and password to sign in.");
-      return;
-    }
-    setSubmitting(true);
-    setErrorMsg(null);
-    clearSessionMessage();
-    try {
-      await login(username.trim(), password);
-      navigate("/", { replace: true });
-    } catch (err) {
-      const msg =
-        err instanceof ApiError ? err.message : "Unable to sign in. Check credentials and retry.";
-      setErrorMsg(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   return (
     <section className="login-wrapper card" aria-labelledby="login-heading">
@@ -58,56 +21,25 @@ export default function LoginPage() {
         Medicine Supply Intelligence Platform (simulated data only; no patient data).
       </p>
 
-      {sessionMessage && !errorMsg && <StatusBanner kind="info" message={sessionMessage} />}
-      {errorMsg && (
+      {state.sessionMessage && !state.errorMsg && (
+        <StatusBanner kind="info" message={state.sessionMessage} />
+      )}
+      {state.errorMsg && (
         <div id={errorId}>
-          <StatusBanner kind="error" message={errorMsg} />
+          <StatusBanner kind="error" message={state.errorMsg} />
         </div>
       )}
 
-      <form onSubmit={(e) => void handleSubmit(e)} noValidate>
-        <div className="field-group">
-          <label className="field-label" htmlFor={usernameId}>
-            Username
-          </label>
-          <input
-            id={usernameId}
-            name="username"
-            type="text"
-            className="field-input"
-            autoComplete="username"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            aria-invalid={errorMsg ? true : undefined}
-            aria-describedby={errorMsg ? errorId : undefined}
-            required
-          />
-        </div>
-
-        <div className="field-group">
-          <label className="field-label" htmlFor={passwordId}>
-            Password
-          </label>
-          <input
-            id={passwordId}
-            name="password"
-            type="password"
-            className="field-input"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            aria-invalid={errorMsg ? true : undefined}
-            aria-describedby={errorMsg ? errorId : undefined}
-            required
-          />
-        </div>
-
-        <div className="action-row form-actions">
-          <button type="submit" className="btn" disabled={submitting}>
-            {submitting ? "Signing in..." : "Sign in"}
-          </button>
-        </div>
-      </form>
+      <LoginForm
+        username={state.username}
+        password={state.password}
+        submitting={state.submitting}
+        hasError={Boolean(state.errorMsg)}
+        errorId={errorId}
+        onUsernameChange={state.setUsername}
+        onPasswordChange={state.setPassword}
+        onSubmit={(e) => void state.handleSubmit(e)}
+      />
 
       <p className="kpi-detail">
         Demo accounts (<code>officer_1</code>, <code>officer_2</code>, <code>manager_a</code>,{" "}
